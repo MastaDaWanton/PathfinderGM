@@ -157,6 +157,32 @@ def _no_test_waits_on_the_written_opening(monkeypatch):
     monkeypatch.setenv("PATHFINDER_GM_TELLS_CHECK", "0")
 
 
+def _answers_with_whatever_is_configured(*_a, **_kw):
+    # Computed per call, not once at setup. A test that overrides CAMPAIGN_DIR and
+    # writes its own model settings changes what `needs()` asks for, and a list
+    # captured at fixture time would then read as "the model is missing" and refuse
+    # a door the test was not testing.
+    from gm import client as gm_client
+    from play import preflight
+
+    return gm_client.Probe(True, installed=tuple(n.model for n in preflight.needs()))
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _the_model_gate_is_open_before_any_module_fixture():
+    """The same stub as below, held for the whole session. pytest builds a module-scoped
+    fixture before any function-scoped one, so the eight `table_html`-style fixtures that
+    fetch `/play/` once per module ran ahead of the function stub and went through the
+    real Ollama probe: under `-n 20` with Ollama busy the 3 s probe timed out, `/play/`
+    redirected to `/?setup=1`, and test_bench_ui / test_forge_ui failed with "the table
+    has no #bench layer" (2026-11-25, 2026-11-26) while passing when run alone."""
+    from gm import client as gm_client
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(gm_client, "probe", _answers_with_whatever_is_configured)
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _the_model_gate_is_open_unless_a_test_shuts_it(monkeypatch):
     """`/api/start` and `/api/resume` ask Ollama whether it can answer before they let
@@ -170,16 +196,8 @@ def _the_model_gate_is_open_unless_a_test_shuts_it(monkeypatch):
     still caught here. `tests/test_preflight.py` and `test_home.py` shut it deliberately
     to check the refusals."""
     from gm import client as gm_client
-    from play import preflight
 
-    def answers_with_whatever_is_configured(*_a, **_kw):
-        # Computed per call, not once at setup. A test that overrides CAMPAIGN_DIR and
-        # writes its own model settings changes what `needs()` asks for, and a list
-        # captured at fixture time would then read as "the model is missing" and refuse
-        # a door the test was not testing.
-        return gm_client.Probe(True, installed=tuple(n.model for n in preflight.needs()))
-
-    monkeypatch.setattr(gm_client, "probe", answers_with_whatever_is_configured)
+    monkeypatch.setattr(gm_client, "probe", _answers_with_whatever_is_configured)
     # `has_model` remembers what `/api/tags` said for a minute; a test's stub must not be
     # answered from the last test's.
     monkeypatch.setattr(gm_client, "_tags_cache", {})
