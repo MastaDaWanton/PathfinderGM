@@ -105,10 +105,19 @@
         "when": {
           "against": "spell_resistance"
         }
+      },
+      {
+        "type": "skill_mod",
+        "target": "spellcraft",
+        "amount": 2,
+        "bonus_type": "racial",
+        "when": {
+          "skill_use": "identify-item"
+        },
+        "note": "Spellcraft checks made to identify the properties of magic items"
       }
     ],
     "not_yet": [
-      "the +2 racial on Spellcraft to identify a magic item's properties (the identify door takes the skill's plain modifiers)",
       "the alternative of an elven trait that replaces elven magic"
     ]
   },
@@ -211,8 +220,8 @@
         }
       }
     ],
-    "not_yet": [
-      "halving a Disruptive foe's increase to the concentration DC (no foe's feat raises that DC here yet)"
+    "tags": [
+      "casting.shielded"
     ]
   },
   "allied-spellcaster": {
@@ -284,10 +293,34 @@
         "when": {
           "against": "divine_spell"
         }
+      },
+      {
+        "type": "save_mod",
+        "target": "fort",
+        "amount": 2,
+        "bonus_type": "untyped",
+        "when": {
+          "against": "divine_sla"
+        }
+      },
+      {
+        "type": "save_mod",
+        "target": "ref",
+        "amount": 2,
+        "bonus_type": "untyped",
+        "when": {
+          "against": "divine_sla"
+        }
+      },
+      {
+        "type": "save_mod",
+        "target": "will",
+        "amount": 2,
+        "bonus_type": "untyped",
+        "when": {
+          "against": "divine_sla"
+        }
       }
-    ],
-    "not_yet": [
-      "saves against the spell-like abilities of a divine casting class (a class ability's save does not say whose tradition it is)"
     ]
   },
   "necromantic-affinity": {
@@ -298,7 +331,7 @@
         "amount": 2,
         "bonus_type": "untyped",
         "when": {
-          "against": "negative_energy"
+          "against": "ability_harm"
         }
       },
       {
@@ -307,7 +340,7 @@
         "amount": 2,
         "bonus_type": "untyped",
         "when": {
-          "against": "negative_energy"
+          "against": "ability_harm"
         }
       },
       {
@@ -316,13 +349,12 @@
         "amount": 2,
         "bonus_type": "untyped",
         "when": {
-          "against": "negative_energy"
+          "against": "ability_harm"
         }
       }
     ],
-    "not_yet": [
-      "the +2 against effects that cause negative levels, ability damage, drain or penalties",
-      "inflict spells healing the bearer and cure spells harming them"
+    "tags": [
+      "energy.negative.heals.spells"
     ]
   },
   "bloatmage-initiate": {

@@ -189,8 +189,12 @@ def test_a_printed_creature_keeps_its_situational_feat_terms():
 
 def test_endurance_says_which_clauses_still_wait_and_on_what():
     waits = " ".join(feats.document("endurance")["not_yet"]).lower()
-    for clause in ("swim", "running", "forced march", "suffocation", "armour"):
+    # Feat loop b7-moves built running (rules/feat_moves.py run_starts); b7-small the hourly
+    # swim's +4 (`swim_exhaustion`), and the forced march's has run since 2026-11-21.
+    for clause in ("suffocation", "armour"):
         assert clause in waits, clause
+    for built in ("running", "swim", "forced march"):
+        assert built not in waits, built
 
 
 # --- Combat Casting and concentration -----------------------------------------------------
@@ -397,13 +401,17 @@ def test_shield_focus_needs_a_shield():
 
 
 def test_diehard_stabilises_without_the_roll_and_loses_no_blood():
+    """CRB Diehard: "you automatically stabilize ... You may choose to act as if you were
+    disabled, rather than dying." Until feat loop b4 a Diehard body below 0 lay dying and
+    stabilised on its first bleed roll; now it fights on (owner call: a holder always
+    does), so it is never dying, staggered and disabled, and a bleed costs no blood."""
     pc = _pc("Diehard")
     pc.hp = -3
     pc.apply_hp_state()
-    assert pc.has_condition("dying")
-    out = pc.bleed_out(Dice(seed=1))
-    assert out["outcome"] == "stable" and out.get("automatic")
-    assert pc.hp == -3 and pc.has_condition("stable")
+    assert not pc.has_condition("dying")
+    assert pc.has_state("state.fighting-on") and pc.has_state("state.impaired.staggered")
+    pc.bleed_out(Dice(seed=1))
+    assert pc.hp == -3 and not pc.has_condition("dying")
 
 
 def test_greater_focus_and_specialization_stack_with_the_lesser():
@@ -433,7 +441,7 @@ class _Percent(Dice):
 def test_blind_fight_rerolls_a_melee_miss_chance_once(monkeypatch):
     """"In melee, every time you miss because of concealment, you can reroll your miss
     chance percentile roll one time." The feat document's tag, read at the miss roll."""
-    monkeypatch.setattr(Engine, "_concealment_of", lambda self, a, d: (50, "blur"))
+    monkeypatch.setattr(Engine, "_concealment_of", lambda self, a, d, **_: (50, "blur"))
     for held, landed in ((("Blind-Fight",), True), ((), False)):
         s = Scene(location_id="5bbd0c40345f", grid=Grid(20, 20))
         s.add(_pc(*held), at=(5, 5))

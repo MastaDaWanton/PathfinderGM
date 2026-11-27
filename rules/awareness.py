@@ -237,7 +237,73 @@ def locates(scene, observer, subject) -> bool:
     """Whether `observer` knows which square `subject` is in — enough to aim a blow at it
     (with the miss chance invisibility still gives), not enough for an attack of
     opportunity."""
-    return sees(scene, observer, subject) or knows_where(scene, observer, subject)
+    return sees(scene, observer, subject) or knows_where(scene, observer, subject) \
+        or senses(scene, observer, subject) == "pinpoint"
+
+
+def senses(scene, observer, subject) -> str:
+    """What the observer's non-visual senses give of `subject`: "pinpoint", "near" or "".
+
+    The universal monster rules (aonprd.com UMR, checked 2026-11-26): scent "can detect
+    opponents within 30 feet by sense of smell ... When the creature is within 5 feet of
+    the source, it pinpoints the source's location"; tremorsense "can automatically
+    pinpoint the location of anything that is in contact with the ground", at the range
+    its tag names (`sense.tremorsense.10`, Stone Sense). Wind direction (scent's 60 and 15
+    feet) is not modelled. Measured on the board; with no board, nothing (feat loop
+    b4-other: Keen Scent and Stone Sense had a tag and no reader)."""
+    if observer is None or subject is None or observer is subject:
+        return ""
+    gap = _gap(scene, observer, subject)
+    if gap is None:
+        return ""
+    best = ""
+    for tag in _tags_of(observer):
+        if states.matches(tag, "sense.tremorsense"):
+            tail = tag[len("sense.tremorsense"):].strip(".")
+            reach = int(tail) if tail.isdigit() else 30
+            spot = (getattr(scene, "positions", {}) or {}).get(subject.ref) or ()
+            grounded = len(spot) < 3 or int(spot[2]) <= scene.grid.ground(tuple(spot))
+            if gap <= reach and grounded:
+                return "pinpoint"
+        elif states.matches(tag, "sense.scent"):
+            if gap <= 5:
+                return "pinpoint"
+            if gap <= 30:
+                best = "near"
+    # Feat loop b5-maneuver: blindsense and blindsight (UMR: blindsense "does not need to
+    # make Perception checks to notice and pinpoint the location of creatures within
+    # range"; blindsight the same, and more), from a tag (`sense.blindsight.60`) or the
+    # printed stat block's senses line, as `Actor.eyes` reads darkvision off it. Dampen
+    # Presence (Dungeoneer's Handbook): "You may use the Stealth skill to hide from any
+    # creature attempting to perceive you using blindsight or blindsense" — a hider
+    # holding its tag is not pinpointed by either while its won Stealth stands.
+    if subject.has_state(DAMPEN_PRESENCE) and sneaking(subject) is not None:
+        return best
+    for reach in _blind_ranges(observer):
+        if gap <= reach:
+            return "pinpoint"
+    return best
+
+
+DAMPEN_PRESENCE = "stealth.vs-blindsense"
+
+
+def _blind_ranges(observer) -> list[int]:
+    """The ranges of this creature's blindsense and blindsight, in feet."""
+    import re
+
+    out = []
+    for tag in _tags_of(observer):
+        for sense in ("sense.blindsight", "sense.blindsense"):
+            if states.matches(tag, sense):
+                tail = tag[len(sense):].strip(".")
+                out.append(int(tail) if tail.isdigit() else 30)
+    try:
+        printed = str((observer._creature_doc() or {}).get("senses") or "").lower()
+    except Exception:  # noqa: BLE001 — a character has no stat block
+        printed = ""
+    out += [int(m.group(2)) for m in re.finditer(r"blind(sight|sense)\s+(\d+)", printed)]
+    return out
 
 
 def player_locates(scene, subject) -> bool:
@@ -476,7 +542,11 @@ def check(engine, observer, subject, *, searching: bool = False) -> dict | None:
     if notice is None:
         return None
     try:
-        mods = list(observer.skill_modifiers("perception", opposed=True))
+        # The one looked for, for a `when: {"target": ...}` term (feat loop b5-spells:
+        # Smell Fear's "+4 bonus on Perception checks to detect creatures with the shaken,
+        # frightened, or panicked conditions").
+        mods = list(observer.skill_modifiers("perception", opposed=True,
+                                             ctx={"target_actor": subject}))
     except Exception:  # noqa: BLE001 — a body with no sheet notices with its d20 alone
         mods = []
     roll = engine.dice.d20(mods, label=f"{observer.name} Perception"

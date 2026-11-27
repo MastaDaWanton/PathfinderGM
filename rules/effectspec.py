@@ -619,6 +619,21 @@ VOCAB: dict[str, list[dict]] = {
         # confirm a critical against them (Snapping Turtle Shell's "your enemies take a
         # -4 penalty on critical confirmation rolls against you"), read at the confirm.
         ("crit_confirm_against", "Rolls to confirm a critical against you"),
+        # Feat loop b4-other: damage reduction /— (Body Mastery's "damage reduction 2/-"),
+        # read by `Actor.damage_reduction` beside every other DR, best only.
+        ("dr", "Damage reduction /— (no material passes it)"),
+        # And the two healing readers: `natural_healing` doubles a night's (Attuned to
+        # the Wild, `Actor.rest`), `healing_extra` adds to a night's or a magical heal
+        # (Fast Healer, `Actor.rest` and `Engine._fast_healer`).
+        ("natural_healing", "Natural healing doubled (any term)"),
+        ("healing_extra", "Hit points added to rest and magical healing"),
+        # Feet of difficult terrain crossed as normal in a move (Acrobatic Steps' 15),
+        # read by `Engine._easy_ft` into `Grid.reachable(easy_ft=)`.
+        ("difficult_ft", "Difficult terrain crossed as normal, in feet"),
+        # Feat loop b5-other: a world-class bench's check, scoped by `when.bench`
+        # (Brewmaster's Craft (alchemy) is the alchemist's bench), read by
+        # `tradecraft.bench_check_terms`.
+        ("bench_check", "A world-class bench's check"),
         # Feat loop b1, 2026-11-22: the caster level a spell is CAST at, read by
         # `casting.spell_caster_level` with the spell's roll context (school, spell,
         # energy, descriptor, subschool) — Spell Specialization's "treat your caster level
@@ -633,7 +648,23 @@ VOCAB: dict[str, list[dict]] = {
         ("reach", "Melee reach, in feet"),
         # Feat loop b2: Cut Your Losses' "treat your Strength score as 2 higher for the
         # purpose of determining your carrying capacity", read by `gear.encumbrance`.
-        ("carry_str", "Strength for carrying capacity"))],
+        ("carry_str", "Strength for carrying capacity"),
+        # Feat loop b3: damage a blow adds that is "not multiplied on a critical hit"
+        # (Raging Brutality's Constitution), read past the crit scaling by
+        # `feat_events.damage_terms` with the blow's context.
+        ("damage_unmultiplied", "Damage never multiplied on a critical"),
+        # Feat loop b3: levels added to the druid level an animal companion is figured
+        # at, never past the character's own (Boon Companion; `animal_companion.
+        # effective_level`).
+        ("companion_level", "Animal companion's effective druid level"),
+        # Feat loop b4-maneuver: skill ranks over the class's and race's (Human Spirit's
+        # "+1 bonus skill rank ... an additional skill rank" a Hit Die, four at most),
+        # read by `leveling.skill_ranks` into the total a character may place.
+        ("skill_ranks", "Skill ranks to place"),
+        # Feat loop b4-maneuver: a druid's or ranger's wild empathy roll (Greater Wild
+        # Empathy's "+2 insight bonus on wild empathy checks"), read by
+        # `animals.empathy_mods`.
+        ("wild_empathy", "Wild empathy checks"))],
     "sense": [{"id": k, "name": n} for k, n in (
         ("low_light", "Low-light vision"), ("darkvision", "Darkvision"),
         ("scent", "Scent"), ("tremorsense", "Tremorsense"),
@@ -1006,9 +1037,9 @@ CATEGORIES: list[Category] = [
             ], engine=False,
                 blocked="Recorded, counted and shown to the GM with what it costs — −1 "
                         "on every attack, save, skill and ability check, −5 hit points, "
-                        "−1 caster level, each. Not applied: a negative level moves "
-                        "eight different numbers on the sheet at once and applying seven "
-                        "of them would be worse than applying none."),
+                        "−1 caster level, each. A creature's energy drain lays them "
+                        "(rules/drain.py, feat loop b7-small); a spell's or an item's "
+                        "document of this type is not yet run by its executor."),
         ]),
 
     Category(
@@ -1428,10 +1459,33 @@ CATEGORIES: list[Category] = [
                           required=False,
                           hint="The outer radius of the step-brighter ring: 40 for a "
                                "torch, 60 for a sunrod. Empty: no ring."),
+                    # Feat loop b6-rules: daylight's "bright light in a 60-foot radius".
+                    Field("bright", "Bright, not normal, light", "choice", vocab="yes_no",
+                          required=False, default="no",
+                          hint="Daylight sheds bright light in its radius; a torch "
+                               "normal light."),
                 ],
                 blocked="Read by the light model (Scene.light_at) wherever its carrier "
                         "stands, and so by the attack's miss chance: dim light is 20%, "
-                        "darkness 50%, unless the attacker's eyes say otherwise."),
+                        "darkness 50%, unless the attacker's eyes say otherwise. Cast by "
+                        "a spell with the light descriptor it lands on whoever the spell "
+                        "touched, and a light spell's level is weighed against magical "
+                        "darkness."),
+            # Feat loop b6-rules: magical darkness (CRB, Vision and Light; darkness, deeper
+            # darkness). Carried like a light, read by `Scene.light_at`.
+            EffectType(
+                "darkness", "Magical darkness", "Light lowered one step within 20 ft", [
+                    Field("radius_ft", "Radius (feet)", "int",
+                          hint="20 for darkness, 60 for deeper darkness, 10 for an "
+                               "umbral spell."),
+                    Field("steps", "Steps lowered", "int",
+                          hint="1 for darkness, 2 for deeper darkness (whose dim and dark "
+                               "become supernaturally dark: darkvision fails)."),
+                ],
+                blocked="Read by the light model (Scene.light_at): the level within the "
+                        "radius drops by the steps; nonmagical light cannot raise it, and "
+                        "magical light only when of a higher spell level. Does not stack "
+                        "with itself or other darkness: the deepest one counts."),
             # Routed to the same `bestiary.instantiate` the `spawn` op uses rather than
             # given a creature system of its own. That is the whole design: a summoning
             # spell and a GM saying "two thugs step out of the dark" are the same event.
@@ -1482,6 +1536,13 @@ CATEGORIES: list[Category] = [
                           required=False, default="no",
                           hint="Greater dispel magic ends every effect it beats, not "
                                "the one the caster names."),
+                    # Feat loop b6-rules: the dispel check itself (rules/dispel.py).
+                    Field("dispel_cap", "Dispel check: caster level cap", "int",
+                          required=False,
+                          hint="A dispel check, 1d20 + caster level up to this cap, "
+                               "against 11 + each spell's own caster level: 10 for "
+                               "dispel magic, 20 for greater dispel magic (which ends "
+                               "one spell per four caster levels)."),
                 ],
                 blocked="Making permanent, ending and holding off are applied to the "
                         "real lifetimes the engine keeps — a buff's rounds, a "
@@ -2416,6 +2477,14 @@ def _alchemy_problems(spec: dict, type_id: str, path: str) -> list[str]:
         if (r or 0) <= 0 and (raised or 0) <= 0 and r is not None:
             out.append(f"{path}: a light with no lit radius and no ring lights nothing. A "
                        f"candle is radius 0, raised 5.")
+    elif type_id == "darkness":
+        r, n = number("radius_ft"), number("steps")
+        if r is not None and r <= 0:
+            out.append(f"{path}: darkness covers a radius of more than 0 feet: 20 for "
+                       f"darkness, 60 for deeper darkness.")
+        if n is not None and n not in (1, 2):
+            out.append(f"{path}: darkness lowers the light 1 step (darkness) or 2 (deeper "
+                       f"darkness).")
     elif type_id == "burning":
         rounds = number("rounds")
         if "rounds" in spec and (rounds is None or rounds < 1):
@@ -2443,7 +2512,8 @@ WHEN_KEYS: dict[str, str] = {
               "alignment or a property's choice (sheet._when_holds)",
     "attacker": "whoever made the blow, by type or subtype (sheet._when_holds)",
     "weapon": "the weapon's own fields: category, hands, light, finessable, key, ranged, "
-              "slashing_or_piercing, strength_share (1.5, 1 or 0.5: Actor.strength_share)"
+              "slashing_or_piercing, slashing, strength_share (1.5, 1 or 0.5: "
+              "Actor.strength_share)"
               " (sheet._when_holds)",
     "choice": "an attack option the player declared, such as power_attack",
     "against": "what the save or check is against, one of AGAINST: spell, poison, fear, "
@@ -2507,18 +2577,58 @@ WHEN_KEYS: dict[str, str] = {
     # Intimidating Confidence's "when you confirm a critical hit".
     "flanking_with": "flanking the roll's target with an ally who holds a feat: "
                      "{\"feat\": \"outflank\"} (classfeatures.holds)",
+    # Feat loop b3: whether the one identifying a casting knows the spell (Spell Bluff).
+    "spell_known": "whether the spell being identified is one the bearer knows or has in "
+                   "their spellbook (skilluses.identify_casting)",
     "critical": "whether the hit was a confirmed critical (Engine._feat_riders)",
     "nonlethal": "whether the hit dealt nonlethal damage (Engine._feat_riders)",
+    # Feat loop b3-divine: War Singer's "a battlefield (any area where a combat involving
+    # a dozen or more combatants is taking place)", compared: {"gte": 12}
+    # (Engine._where_ctx).
+    "combatants": "how many stand in the fight the roll is made in, compared: "
+                  "{\"gte\": 12} (Engine._where_ctx)",
+    # Feat loop b4-combat: Desperate Battler's "no ally is within 10 feet of you and you
+    # are not receiving benefits from the aid another action" (strike_feats.alone).
+    "alone_within": "no ally within this many feet and no aid another on the bearer: 10",
+    # Feat loop b4-moves: Death from Above's "from higher ground, or from above while
+    # flying", the board's own test (position.higher_than).
+    "higher_ground": "whether the bearer stands on higher ground than the foe of the roll "
+                     "(position.higher_than); no board, no answer",
+    # Feat loop b5-maneuver: the energy an armed charge dealt with the blow that just
+    # landed (Engine._feat_riders) — Djinni Spirit's "creatures that take electricity
+    # damage from your Elemental Fist attack": "electricity".
+    "charge_energy": "an energy a charge (Elemental Fist) dealt with this hit, for an "
+                     "on_hit rider: \"electricity\" (Engine._feat_riders)",
+    # Feat loop b5-spells: Skilled Driver's "driving checks with your chosen vehicle" — the
+    # vehicle a driving check is made with (`Engine._helm`), "$pick" for the feat's own.
+    "vehicle": "the vehicle a driving check is made with: \"sailing ship\" or \"$pick\" "
+               "(Engine._helm)",
+    # Feat loop b5-other: Ferocious Loyalty's "any foe that currently threatens an ally
+    # who also has this feat" (sheet.Situation.ally_threatened).
+    "bench": "the world-class bench a check is made at: alchemist, blacksmith, enchanter, "
+             "leatherworker, herbalist (tradecraft.bench_check_terms)",
+    "ally_threatened": "the foe of the roll threatens an ally holding a feat: "
+                       "{\"feat\": \"ferocious-loyalty\"}; no board, no answer",
 }
 # `larger` / `smaller` (feat loop b2): size categories against the bearer's own, answered
 # by `classfeatures.holds` where the bearer is known (Risky Striker, Underfoot).
 _WHEN_CREATURE_KEYS = {"target": ("type", "subtype", "armour_metal", "alignment", "choice",
-                                  "state", "aloft", "larger", "smaller"),
-                       "attacker": ("type", "subtype", "larger", "smaller", "unprovoked")}
+                                  "state", "aloft", "larger", "smaller", "casts",
+                                  # Feat loop b4-maneuver: on rocky, difficult ground
+                                  # (Undermining Exploit; maneuver_feats.on_rocky_ground).
+                                  "rocky_ground"),
+
+                       "attacker": ("type", "subtype", "larger", "smaller", "unprovoked",
+                                    "alignment",
+                                    # Feat loop b4-moves: a state the attacker holds.
+                                    "state")}
 _WHEN_COMPARE = ("lte", "gte", "lt", "gt", "eq")
 _WHEN_BOOLS = ("daylight", "underground", "wielder_casts", "resting", "full_attack",
                "flanked", "sole_threat", "opportunity", "first_attack", "adjacent",
-               "own_turn", "critical", "nonlethal")
+               "own_turn", "critical", "nonlethal", "spell_known",
+               # Feat loop b4-moves:
+               "higher_ground")
+
 
 # What a roll may be made AGAINST — the `against` of a roll context, one word per danger,
 # each with the reader that passes it. A closed list, because the clause is answered by
@@ -2541,6 +2651,9 @@ AGAINST: dict[str, str] = {
     "breath": "the Constitution check to keep holding one's breath (Engine.breathe)",
     "forced_march": "the hourly Constitution check past eight hours of travel a day "
                     "(survival.forced_march)",
+    # Feat loop b7-small: Endurance's "Swim checks made to resist nonlethal damage from
+    # exhaustion" (CRB).
+    "swim_exhaustion": "the hourly Swim check of a long swim (Engine._an_hour_swum)",
     "spell_resistance": "the caster level check to overcome spell resistance "
                         "(Engine._resists)",
     # 2026-11-22, lane F: a spell's save is against its school, subschool and descriptors
@@ -2578,7 +2691,90 @@ AGAINST: dict[str, str] = {
     "divination": "a divination (the school)",
     "scrying": "a scrying (the divination subschool)",
     "mind-reading": "a mind-affecting divination: detect thoughts, mind probe",
+    # Feat loop b3 (2026-11-26): Survivor's "+5 bonus on all Constitution checks made to
+    # stabilize while dying" (Actor.stabilise_check) and Shrewd Tactician's "+3 bonus on
+    # Sense Motive checks made to resist a foe's Bluff checks to feint in combat" (the
+    # feint's DC, skilluses.feint).
+    "stabilize": "the Constitution check a dying creature makes to stabilize",
+    "feint": "the Sense Motive that sets a feint's DC (skilluses)",
+    # Witchbreaker's "saving throws against the hexes, spells, spell-like abilities, and
+    # supernatural abilities of witches and hags": a save whose source is a hag or a
+    # witch (Engine._cast_save, Engine._op_save off the source creature).
+    "hag_or_witch": "a save against a hag's or a witch's spell or ability",
+    # Feat loop b4-maneuver: Hard-Headed's "+2 bonus on saves against spells and special
+    # abilities that cause you to become staggered or stunned" — a spell whose effects
+    # land either condition (`spell_against`), and an armed blow that does (stunning
+    # fist's save, `Engine._deliver_charges`).
+    "stun_or_stagger": "a save against a spell or ability that staggers or stuns",
+    # Feat loop b4-other: Sure Grasp's "a Reflex save to avoid falling" — the jump's grab
+    # at the far edge (bodyskills.jump), passed by the save that rolls it.
+    "fall": "a Reflex save to avoid falling (bodyskills)",
+    # Feat loop b5-spells: Schooled Resolve's "Will saves against mind-affecting spells and
+    # effects from vampires" (rules/spell_feats.py save_words).
+    "vampire_mind": "a mind-affecting spell or effect of a vampire's",
+    # Feat loop b5-spells: Smash's "Strength checks made to knock down or break open doors"
+    # (Engine._op_break_in, dungeons' forced doors).
+    "door": "a Strength check to break open a door",
+    # Feat loop b5-spells: Arcane School Spirit's "the next spell of this school" — every
+    # school a spell's save names (`spell_against`; enchantment and divination are above).
+    "abjuration": "an abjuration (the school)",
+    "conjuration": "a conjuration (the school)",
+    "evocation": "an evocation (the school)",
+    "illusion": "an illusion (the school)",
+    "necromancy": "a necromancy (the school)",
+    "transmutation": "a transmutation (the school)",
+    # Feat loop b5-other: Body Control's "effects that would make you fatigued or
+    # exhausted" — a spell landing either (`spell_against`) or a save whose failure lays
+    # one (`Engine._op_save`); Meditative Concentration's "a Fortitude save to resist a
+    # distraction effect (such as the distraction ability of a swarm)".
+    "fatigue": "a save against an effect that would leave you fatigued or exhausted",
+    "distraction": "a Fortitude save against a swarm's distraction (Engine._distraction)",
+    # Feat loop b6-rules: Atheist Abjurations' "+2 bonus to your caster level whenever you
+    # use an abjuration spell to dispel or counter a divine spell" (rules/dispel.py).
+    "dispel_divine": "a dispel check made with an abjuration against a divine spell",
+    # Feat loop b7-moves: Endurance's "Constitution checks made to continue running"
+    # (rules/feat_moves.py run_starts).
+    "running": "a Constitution check to keep running past the Constitution score's rounds",
+    # Feat loop b7-scoped: a save said for what forced it (`harm_words`), whatever made
+    # it — a spell (`spell_against`), a class ability (Engine._ability_save_ctx), an
+    # armed blow (maneuver_feats.charge_save_ctx), a printed rider (Engine._rider_save) or
+    # the save op's own failure branch. Dragon Style's "sleep effects, paralysis effects,
+    # and stunning effects"; Necromantic Affinity's "spells and effects that utilize
+    # negative energy, cause negative levels, or cause ability damage, ability drain, or
+    # ability penalties"; Divine Defiance's "the spell-like abilities granted by levels in
+    # a divine casting class".
+    "paralysis": "a save against an effect that would leave you paralyzed",
+    "stun": "a save against an effect that would leave you stunned",
+    "ability_harm": "a save against an effect of negative energy, negative levels, or "
+                    "ability damage, drain or a penalty to an ability score",
+    "divine_sla": "a save against a spell-like ability of a divine casting class",
 }
+
+
+def harm_words(condition: str = "", energy: str = "", ability_harm: bool = False
+               ) -> tuple[str, ...]:
+    """The AGAINST words for what a save would leave: the condition its failure lays,
+    the energy it deals, and whether it harms ability scores or life (feat loop
+    b7-scoped). One reader, so a spell, a class ability and a monster's rider that
+    paralyze are all "paralysis"."""
+    out: list[str] = []
+    cond = str(condition or "").strip().lower()
+    if cond == "paralyzed":
+        out.append("paralysis")
+    if cond == "stunned":
+        out.append("stun")
+    if cond in ("stunned", "staggered"):
+        out.append("stun_or_stagger")
+    if cond in ("fatigued", "exhausted"):
+        out.append("fatigue")
+    kind = str(energy or "").strip().lower()
+    if kind == "electricity":
+        out.append("electricity")
+    if kind == "negative":
+        out.append("negative_energy")
+    if ability_harm or kind == "negative":
+        out.append("ability_harm")
+    return tuple(out)
 
 
 def spell_against(spell) -> tuple[str, ...]:
@@ -2602,9 +2798,58 @@ def spell_against(spell) -> tuple[str, ...]:
         words.append("area")
     if _lands_sleep(getattr(spell, "effects", None) or ()):
         words.append("sleep")
+    if _lands_condition(getattr(spell, "effects", None) or (), ("stunned", "staggered")):
+        words.append("stun_or_stagger")                 # feat loop b4-maneuver
+    if _lands_condition(getattr(spell, "effects", None) or (), ("fatigued", "exhausted")):
+        words.append("fatigue")                         # feat loop b5-other
+    # Feat loop b7-scoped: paralysis and stunning effects (Dragon Style), and a spell that
+    # harms ability scores or life (Necromantic Affinity: `harm_words`).
+    if _lands_condition(getattr(spell, "effects", None) or (), ("paralyzed",)):
+        words.append("paralysis")
+    if _lands_condition(getattr(spell, "effects", None) or (), ("stunned",)):
+        words.append("stun")
+    if _lands_type(getattr(spell, "effects", None) or ()):
+        words.append("ability_harm")
     if "divination" in words and "mind-affecting" in words:
         words.append("mind-reading")
     return tuple(words)
+
+
+def _lands_condition(specs, keys) -> bool:
+    """Whether these effect documents land one of these conditions, on a failed save or
+    outright (feat loop b4-maneuver: Hard-Headed's staggered or stunned)."""
+    for spec in specs:
+        if not isinstance(spec, dict):
+            continue
+        if str(spec.get("type") or "") == "apply_condition" \
+                and str(spec.get("target") or spec.get("condition") or "").strip().lower() \
+                in keys:
+            return True
+        if _lands_condition(list(spec.get("on_failure") or ())
+                            + list(spec.get("on_success") or ()), keys):
+            return True
+    return False
+
+
+def _lands_type(specs) -> bool:
+    """Whether these effect documents harm ability scores or life: negative levels,
+    ability damage or drain, or a penalty to an ability score (feat loop b7-scoped)."""
+    for spec in specs:
+        if not isinstance(spec, dict):
+            continue
+        t = str(spec.get("type") or "")
+        if t in ("negative_level", "ability_damage", "ability_drain"):
+            return True
+        if t == "ability_mod":
+            try:
+                if int(spec.get("amount") or 0) < 0:
+                    return True
+            except (TypeError, ValueError):
+                pass
+        if _lands_type(list(spec.get("on_failure") or ()) + list(spec.get("on_success")
+                                                                 or ())):
+            return True
+    return False
 
 
 def _lands_sleep(specs) -> bool:
@@ -2628,7 +2873,10 @@ CASTING_SITUATIONS: dict[str, str] = {
     "damaged": "struck while casting: DC 10 + the damage taken + the spell's level",
     "disrupted": "under a disruptive spell: DC its save DC + the spell's level "
                  "(Disruptive Spell)",
+    "bright_light": "a tenebrous spell cast in bright light: DC 15 + twice its slot's "
+                    "level (Tenebrous Spell)",
 }
+
 
 
 def when_problems(when, where: str = "when") -> list[str]:
@@ -2693,6 +2941,11 @@ def when_problems(when, where: str = "when") -> list[str]:
                     or not str(want.get("state") or "").strip()):
                 out.append(f"{where}.ally_state is {{\"feat\": \"<a feat id>\", "
                            f"\"state\": \"<a tag>\"}}.")
+        elif key == "ally_threatened":
+            from . import feats as feats_mod
+
+            if not isinstance(want, dict) or set(want) != {"feat"}                     or str(want.get("feat") or "") not in feats_mod.all_feats():
+                out.append(f"{where}.ally_threatened is {{\"feat\": \"<a feat id>\"}}.")
         elif key == "flanking_with":
             from . import feats as feats_mod
 
@@ -2702,10 +2955,13 @@ def when_problems(when, where: str = "when") -> list[str]:
         elif key == "ally_beside":
             from . import feats as feats_mod
 
-            if (not isinstance(want, dict) or set(want) - {"feat", "foe_larger"}
+            if (not isinstance(want, dict)
+                    or set(want) - {"feat", "foe_larger", "shield", "threatens_foe"}
+                    or want.get("shield") not in (None, True, False, "light", "heavy")
                     or str(want.get("feat") or "") not in feats_mod.all_feats()):
                 out.append(f"{where}.ally_beside is {{\"feat\": \"<a feat id>\"}}, with "
-                           f"an optional \"foe_larger\": true.")
+                           f"an optional \"foe_larger\": true and \"shield\": true (the "
+                           f"ally wields one).")
         elif key in ("weapon", "armour", "bearer", "near"):
             if not isinstance(want, dict) or not want:
                 out.append(f"{where}.{key} is an object of the fields it asks.")
@@ -3102,10 +3358,14 @@ def render(spec: dict, *, against: bool = False) -> str:
         body = body[:1].upper() + body[1:]
     elif t in _MAGIC_RENDER:
         body = _MAGIC_RENDER[t](spec)
+    elif t == "darkness":
+        body = (f"Magical darkness to {spec.get('radius_ft') or '?'} ft, the light "
+                f"lowered {spec.get('steps') or 1} step(s)")
     elif t == "light":
         bits = []
         if spec.get("radius_ft"):
-            bits.append(f"Normal light {spec['radius_ft']} ft")
+            bits.append(f"{'Bright' if spec.get('bright') == 'yes' else 'Normal'} light "
+                        f"{spec['radius_ft']} ft")
         if spec.get("raised_ft"):
             bits.append(f"one step brighter out to {spec['raised_ft']} ft")
         body = ", ".join(bits) or "Light"

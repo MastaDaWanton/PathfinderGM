@@ -67,9 +67,58 @@ import re
 #   (+2, sonic: -2 on attacks, saves, skills and ability checks), Burning (+2, acid or
 #   fire: 2 x the spell's level at the start of the creature's next turn), Toppling (+1,
 #   force: a trip check at caster level + the casting ability bonus).
+#
+# Feat loop b3-arcane (2026-11-26), aonprd FeatDisplay pages read that day:
+# - Echoing (+3, UM): "you can cast it one additional time during that day"; the copy is
+#   the plain spell, and the echo is laid after the cast (`Engine._echo_left`) and spent
+#   in place of a slot (`casting.cast_source`).
+# - Tenebrous (+1, ISM; +0 for a darkness or shadow spell, `_cost`): +1 caster level and
+#   DC in darkness or dim light, a concentration check in bright light (`Engine._op_cast`,
+#   `Engine._concentrate`); "You cannot use this feat on spells with the light descriptor."
 DOES = ("extend", "empower", "maximize", "enlarge", "silent", "still", "quicken",
         "heighten", "widen", "reach", "merciful", "intensify", "elemental", "pierce",
-        "persist", "focus", "select", "disrupt", "ectoplasm", "rider")
+        "persist", "focus", "select", "disrupt", "ectoplasm", "rider", "echo", "tenebrous",
+        # Feat loop b5-spells (2026-11-26): Threnodic, Coaxing, Thanatopic (`PIERCES`).
+        "threnodic", "coaxing", "thanatopic",
+        # Feat loop b6-rules (2026-11-27), Inner Sea Magic, aonprd FeatDisplay read that
+        # day: Umbral (+2): "An umbral spell gains the darkness descriptor. As long as the
+        # spell is in effect, the creature or object affected radiates darkness in a
+        # 10-foot radius ... You cannot use this feat on a spell with an instantaneous
+        # duration or a spell that does not target a creature or object"
+        # (`Engine._umbral`); Shadow Grasp (+1): "When you cast a spell with the darkness
+        # descriptor that affects an area, creatures in the area are entangled"
+        # (`Engine._cast_light`).
+        "umbral", "shadow_grasp",
+        # APG, aonprd FeatDisplay read 2026-11-27: Bouncing (+1): "Whenever a bouncing
+        # spell targeting a single creature has no effect on its intended target (whether
+        # due to spell resistance or a successful saving throw) you may, as a swift action,
+        # redirect it to target another eligible creature within range" (`Engine._bounce`).
+        "bounce",
+        # Feat loop b7-fixes, APG (d20pfsrd lingering-spell-metamagic read 2026-11-27):
+        # Lingering (+1): "cause an instantaneous spell that affects an area to persist
+        # until the beginning of your next turn. Those already in the area suffer no
+        # additional harm, but other creatures or objects entering the area are subject
+        # to its effects" (`Engine._linger`).
+        "linger")
+# What Shadow Grasp lays on a creature in its darkness that fails the save.
+GRASP_CONDITION = "entangled"
+
+# Feat loop b5-spells, aonprd FeatDisplay pages read 2026-11-26:
+# - Threnodic (+2, UM): "This feat only works on mind-affecting spells. A threnodic spell
+#   affects undead creatures (even mindless undead) as if they weren't immune to
+#   mind-affecting effects, but has no effect on living creatures."
+# - Coaxing (+2, Dungeoneer's Handbook): "only works with mind-affecting effects. A coaxing
+#   spell affects mindless oozes and vermin as if they weren't mindless, but has no effect
+#   on other creature types."
+# - Thanatopic (+2, UM): "pierces defenses and immunities that protect against death
+#   effects, negative levels, and energy drain ... Undead are susceptible".
+# The copy carries the immunity family it passes as a descriptor word (`states.PIERCE`),
+# which is how the cast's descriptors already reach `states.immune_to`; `ONLY` is who the
+# copy reaches at all (`Engine._cast_reach_refusal`).
+PIERCES = {"threnodic": "mind-affecting", "coaxing": "mind-affecting",
+           "thanatopic": "death"}
+ONLY = {"threnodic": ("undead",), "coaxing": ("ooze", "vermin")}
+
 
 # What a `rider` may lay, and the fields it carries (see `_rider_problems`).
 RIDER_KEYS = ("condition", "burn", "trip", "save", "needs", "damage_types")
@@ -171,23 +220,45 @@ def held(actor) -> dict[str, dict]:
     return out
 
 
-def document_levels(ids) -> int:
+def document_levels(ids, spell=None) -> int:
     """The slot levels these feats add, by their documents alone (a prepared copy's slot
     is the copy's, whoever holds it now)."""
     from . import feats as feats_mod
 
     docs = feats_mod.documents()
-    return sum(_cost((docs.get(base_id(i)) or {}).get("metamagic") or {}, i) for i in ids)
+    return sum(_cost((docs.get(base_id(i)) or {}).get("metamagic") or {}, i, spell)
+               for i in ids)
 
 
-def levels(actor, ids) -> int:
-    """The slot levels these feats add for this actor."""
+def levels(actor, ids, spell=None) -> int:
+    """The slot levels these feats add for this actor (to this spell, when named)."""
     mine = held(actor)
-    return sum(_cost(mine[base_id(i)]["metamagic"], i) for i in ids if base_id(i) in mine)
+    return sum(_cost(mine[base_id(i)]["metamagic"], i, spell) for i in ids
+               if base_id(i) in mine)
 
 
-def _cost(doc: dict, fid: str) -> int:
+def _cost(doc: dict, fid: str, spell=None) -> int:
+    # Tenebrous Spell: "A tenebrous spell uses up a spell slot one level higher than the
+    # spell's actual level, except in the case of spells with the darkness or shadow
+    # descriptors and spells of the illusion (shadow) subschool" — those cost nothing.
+    if doc.get("does") == "tenebrous" and spell is not None and _shadowy(spell):
+        return 0
     return int(doc.get("levels", 0)) * (steps(fid) if doc.get("steps") else 1)
+
+
+def _darkens_an_area(spell) -> bool:
+    """A spell that lays magical darkness over ground (darkness, deeper darkness: the
+    `darkness` document), or one with a printed area (Shadow Grasp's "affects an area")."""
+    return bool(getattr(spell, "area_value", None) or str(getattr(spell, "area", "") or "")
+                .strip()) or any(isinstance(e, dict) and e.get("type") == "darkness"
+                                 for e in getattr(spell, "effects", None) or ())
+
+
+def _shadowy(spell) -> bool:
+    words = {str(d).strip().lower() for d in getattr(spell, "descriptors", None) or ()}
+    return bool(words & {"darkness", "shadow"}) \
+        or str(getattr(spell, "subschool", "") or "").strip().lower() == "shadow"
+
 
 
 def refusal(actor, spell, ids, *, spontaneous: bool) -> str:
@@ -241,7 +312,26 @@ def _not_for(does: str, spell, actor, spontaneous: bool, doc: dict | None = None
             return "it has no verbal component."
         if str(casting.caster_data(actor).get("list") or "").lower() == "bard":
             return "bard spells cannot be enhanced by Silent Spell."
+    if does == "tenebrous" and "light" in {str(d).strip().lower()
+                                          for d in getattr(spell, "descriptors", None) or ()}:
+        return "it has the light descriptor."
+    words = {str(d).strip().lower() for d in getattr(spell, "descriptors", None) or ()}
+    if does == "umbral":
+        if str((spell.duration_value or {}).get("kind") or "") == "instantaneous":
+            return "its duration is instantaneous."
+        if not str(getattr(spell, "targets", "") or "").strip():
+            return "it does not target a creature or object."
+    if does == "bounce" and (str(getattr(spell, "area", "") or "").strip()
+                             or getattr(spell, "area_value", None)):
+        return "it does not target a single creature."
+    if does == "shadow_grasp" and not ("darkness" in words
+                                       and _darkens_an_area(spell)):
+        return "it is not a darkness spell that affects an area."
+    if does in ("threnodic", "coaxing") and "mind-affecting" not in {
+            str(d).strip().lower() for d in getattr(spell, "descriptors", None) or ()}:
+        return "it is not a mind-affecting spell."
     if does == "still" and "S" not in comps:
+
         return "it has no somatic component."
     if does == "quicken":
         timing = str(spell.casting_time or "").lower()
@@ -300,6 +390,10 @@ def _not_for_b1(does: str, spell, actor, doc: dict, n: int) -> str:
     if does == "focus" and not (str(getattr(spell, "area", "") or "").strip()
                                 or spells_mod._counts_its_targets(spell)):
         return "it affects or targets only one creature."
+    if does == "linger" and (not str(getattr(spell, "area", "") or "").strip()
+                             or str((spell.duration_value or {}).get("kind") or "")
+                             != "instantaneous"):
+        return "only an instantaneous spell with an area can linger."
     if does == "select" and (not str(getattr(spell, "area", "") or "").strip()
                              or str((spell.duration_value or {}).get("kind") or "")
                              != "instantaneous"):
@@ -345,6 +439,13 @@ def apply(spell, actor, ids):
         out.components = [c for c in out.components if str(c).strip().upper() != "S"]
     if "quicken" in does:
         out.casting_time = "swift action"
+    if "umbral" in does:                        # feat loop b6-rules
+        out.descriptors = list(dict.fromkeys(list(out.descriptors or ()) + ["darkness"]))
+    for d in does:                              # feat loop b5-spells
+        if d in PIERCES:
+            from .states import pierce_word
+
+            out.descriptors = list(out.descriptors or ()) + [pierce_word(PIERCES[d])]
     # The name is left alone: buffs and manifestations take their source from it, and an
     # "Extended Bless" beside a Bless would be two sources where the book has one spell.
     out.metamagic = does
@@ -416,6 +517,15 @@ def _apply_b1(out, spell, mine: dict, ids) -> None:
     out.metamagic_flags = sorted(by)
 
 
+def only_reaches(spell) -> tuple[str, ...]:
+    """The creature types this cast's copy reaches and no other, or () for any: a
+    threnodic spell "has no effect on living creatures" (feat loop b5-spells)."""
+    for does, kinds in ONLY.items():
+        if flag(spell, does):
+            return kinds
+    return ()
+
+
 def flag(spell, does: str) -> bool:
     """Whether this cast's copy was made with that transform (Piercing, Persistent ...)."""
     return does in (getattr(spell, "metamagic_flags", None) or ())
@@ -427,7 +537,14 @@ ADJECTIVE = {"extend": "extended", "empower": "empowered", "maximize": "maximize
              "reach": "reaching", "merciful": "merciful", "intensify": "intensified",
              "elemental": "elemental", "pierce": "piercing", "persist": "persistent",
              "focus": "focused", "select": "selective", "disrupt": "disruptive",
-             "ectoplasm": "ectoplasmic", "rider": "riding"}
+             "ectoplasm": "ectoplasmic", "rider": "riding", "echo": "echoing",
+             "tenebrous": "tenebrous",
+             # Feat loop b5-spells:
+             "threnodic": "threnodic", "coaxing": "coaxing", "thanatopic": "thanatopic",
+             # Feat loop b6-rules:
+             "umbral": "umbral", "shadow_grasp": "grasping", "bounce": "bouncing",
+             "linger": "lingering"}
+
 
 
 def named(name: str, ids) -> str:

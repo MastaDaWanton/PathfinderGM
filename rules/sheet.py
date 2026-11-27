@@ -277,7 +277,17 @@ def feat_rank_name(skill: str) -> str:
 # The names a feat document's formula may ask beyond the sheet's (`Actor._feat_formula_
 # extra`): the ranks in the skill the term lands on, in any named skill, and the adjacent
 # allies holding the same feat. The validator probes formulas with these.
-FEAT_FORMULA_NAMES = ("ranks", "allies", "allies_threatening",
+FEAT_FORMULA_NAMES = ("ranks", "allies", "allies_threatening", "weapon_dice",
+                      # Feat loop b4-maneuver: allies holding the feat who flank the roll's
+                      # foe with you, and the consecutive rounds of this manoeuvre at it
+                      # (Topple Foe; rules/maneuver_feats.py keeps the streak).
+                      "allies_flanking", "streak",
+                      # Feat loop b4-other: allies within 10 ft with the feat (Courage
+                      # in Numbers' "for every ally within 10 feet who possesses this feat").
+                      "allies_10",
+                      # Feat loop b5-spells: the shield's base bonus to AC plus the feats'
+                      # shield terms (Covering Shield).
+                      "shield_ac",
                       *(feat_rank_name(s) for s in SKILLS))
 # A feat's class-skill grant, `skill.class.$target` bound to each pick (`class_skills`).
 FEAT_CLASS_SKILL = "skill.class."
@@ -286,6 +296,25 @@ FEAT_CLASS_SKILL = "skill.class."
 # it (a smite), `ignores_dr:5` five points of it (Artificer's Touch at 5th). Read by
 # `Actor.damage_reduction` through `dr_ignored`; never a bypass word.
 IGNORES_DR = "ignores_dr"
+
+
+IGNORES_TYPED_DR = "ignores_typed_dr"          # feat loop b4: only a DR with a bypass
+
+
+def typed_dr_ignored(traits) -> int:
+    """How many points of a DR with a bypass (not DR x/—) a blow passes."""
+    most = 0
+    for t in traits or ():
+        if str(t).startswith(IGNORES_TYPED_DR + ":"):
+            try:
+                most = max(most, int(str(t).split(":", 1)[1]))
+            except ValueError:
+                continue
+    return most
+
+
+def _typed_dr(r) -> bool:
+    return str(getattr(r, "bypass", "") or "").strip() not in ("", "-", "—", "–")
 
 
 def dr_ignored(traits) -> int:
@@ -315,6 +344,23 @@ MAGIC_SUPPRESSED = "suppressed.magic"
 # (content/feats/mechanics, 2026-10-09), read by `Actor.bleed_out` and
 # `Engine._resolve_dying` instead of the Constitution check.
 DYING_STABILISES = "dying.stabilises"
+# Diehard's "act as if you were disabled, rather than dying" (`Actor._fight_on`, feat loop
+# b4-other), Deathless Initiate's "You are not staggered while using the Diehard feat",
+# Deathless Master's "you do not lose 1 hit point when you take an action", and the state
+# a body fighting on below 0 holds.
+DYING_FIGHTS_ON = "dying.fights-on"
+FIGHTS_UNSTAGGERED = "deathless.unstaggered"
+FIGHTS_UNSTRAINED = "deathless.unstrained"
+FIGHTS_STRAINED_BY_TWO = "deathless.two-actions"
+FIGHTING_ON = "state.fighting-on"
+# Orc Ferocity, the RACIAL trait (CRB Half-Orc; ARG race builder "Ferocity"): once a day,
+# one more round as if disabled below 0, then unconscious and dying. Its own root, not a
+# child of the Bestiary's `ferocity` (which fights on until -Con): a prefix question for
+# `ferocity` must never answer for a half-orc. Measured before: feat loop b5-core read
+# the race's bare `ferocity` as the monster rule and every half-orc PC fought on forever.
+# A race document still carrying the bare tag is translated in `races.normalise`.
+ORC_FEROCITY = "trait.orc-ferocity"
+ORC_FEROCITY_SPENT = "spent.orc-ferocity"
 # What counts as magic for it: effects a spell or a ward put there (the provenance stamp,
 # stage 8). A herbal tea's buff (`item:<herb>`) is chemistry and stays; a class ability's
 # rage stays (the owner named buffs and wards).
@@ -352,6 +398,17 @@ def _trait_word(text) -> str:
 # attack roll asks `has_state` and never looks for the feat by name.
 STRIKES_EITHER_WAY = "lethality.either.unarmed"
 LETHALITY_EITHER = "lethality.either"
+UNARMED_DAMAGE = "unarmed.damage"     # + .slashing / .piercing (feat loop b6-partials)
+PULLS_BLUDGEONING = "lethality.nonlethal.bludgeoning"     # Bludgeoner (feat loop b3)
+UNTIL_REST = "duration.until-rest"                         # gone at the next rest (b3)
+# Feat loop b4-other: Meditation Master's document tag, and the 24 hours a meditation lays.
+MEDITATES = "meditation.master"
+MEDITATED = "meditation.held"
+# Feat loop b5-spells: Cold Celerity's document tag, and the round's state cold damage lays.
+COLD_QUICKENS = "celerity.cold"
+COLD_QUICKENED = "buff.cold-celerity"
+# Stage Combatant: no -4 to pull a blow to nonlethal with a weapon of one's Weapon Focus.
+PULLS_FOCUSED = "lethality.nonlethal.focused"
 # The tag Quick Draw's feat document grants: "You can draw a weapon as a free action
 # instead of as a move action" (Core Rulebook p.132). Asked by `Engine._draw_paid`.
 QUICK_DRAW = "action.draw.free"
@@ -382,7 +439,27 @@ ATTACK_CHOICES = ("power_attack", "deadly_aim", "piranha_strike", "combat_expert
                   # next turn", and three one-blow options (Pinpoint Targeting, Footslasher,
                   # Sliding Axe Throw), each its feat document's `choice`.
                   "risky_striker", "shield_of_swings", "pinpoint_targeting", "footslasher",
-                  "sliding_axe_throw")
+                  "sliding_axe_throw",
+                  # Feat loop b3 (2026-11-26): Furious Finish's maximised Vital Strike,
+                  # Pushing Assault's push for Power Attack's damage, and the two crit
+                  # trades (Dragonslayer, Wingclipper) — `rules/feat_events.py`.
+                  "furious_finish", "pushing_assault", "dragonslayer", "wingclipper",
+                  # Feat loop b4-combat: the one-blow options of rules/strike_feats.py.
+                  "death_or_glory", "punch_through", "deadly_finish", "reckless_aim",
+                  "butterfly_sting", "two_handed_throw", "hamatulatsu",
+                  "cockatrice_strike",
+                  # Feat loop b4-maneuver: Tripping Twirl's trip at every adjacent foe,
+                  # Feinting Flurry's feint for a flurry's first swing.
+                  "tripping_twirl", "feinting_flurry", "gory_finish",
+                  # Feat loop b5-maneuver: Fury's Snare's whip let go to entangle.
+                  "furys_snare",
+                  # Feat loop b6-rules: Stalwart's dodge traded for DR (rules/stalwart.py).
+                  "stalwart",
+                  # Feat loop b7-moves: Tiger Pounce's Power Attack penalty moved to AC.
+                  "tiger_pounce",
+                  # Feat loop b7-small: Two-Weapon Feint's feint for the first blow,
+                  # Impact Critical Shot's bull rush in place of its trip.
+                  "two_weapon_feint", "impact_bull_rush")
 # The options nobody needs a feat for (combat bar round 2, 2026-11-22). CRB, Combat
 # ("Fighting Defensively as a Standard Action"): "You can choose to fight defensively when
 # attacking" — anyone, with any attack. Its numbers are `defensive_dodge` and the stance
@@ -412,7 +489,28 @@ ATTACK_CHOICE_FEATS = {"power_attack": "power-attack", "deadly_aim": "deadly-aim
                        "whirlwind_attack": "whirlwind-attack",
                        "risky_striker": "risky-striker", "shield_of_swings": "shield-of-swings",
                        "pinpoint_targeting": "pinpoint-targeting",
-                       "footslasher": "footslasher", "sliding_axe_throw": "sliding-axe-throw"}
+                       "footslasher": "footslasher", "sliding_axe_throw": "sliding-axe-throw",
+                       "furious_finish": "furious-finish", "pushing_assault": "pushing-assault",
+                       "dragonslayer": "dragonslayer", "wingclipper": "wingclipper",
+                       # Feat loop b4-combat:
+                       **{"death_or_glory": "death-or-glory", "punch_through": "punch-through",
+                          "deadly_finish": "deadly-finish", "reckless_aim": "reckless-aim",
+                          "butterfly_sting": "butterfly-s-sting",
+                          "two_handed_throw": "two-handed-thrower",
+                          "hamatulatsu": "hamatulatsu",
+                          "cockatrice_strike": "cockatrice-strike"},
+                       # Feat loop b4-maneuver.
+                       "tripping_twirl": "tripping-twirl",
+                       "feinting_flurry": "feinting-flurry", "gory_finish": "gory-finish",
+                       # Feat loop b5-maneuver.
+                       "furys_snare": "fury-s-snare",
+                       # Feat loop b6-rules.
+                       "stalwart": "stalwart",
+                       # Feat loop b7-moves.
+                       "tiger_pounce": "tiger-pounce",
+                       # Feat loop b7-small.
+                       "two_weapon_feint": "two-weapon-feint",
+                       "impact_bull_rush": "impact-critical-shot"}
 
 _IMPLIED_GENDER = {"she": "woman", "he": "man"}
 
@@ -1324,6 +1422,11 @@ class Actor:
                 continue                        # "12 + caster_level" is a spell's, unbound
             if n > best:
                 best, why = n, f"the {name}"
+        # Feat loop b6-partials: lowered for the round (CRB, Spell Resistance: "A creature
+        # can voluntarily lower its spell resistance ... a standard action"), an effect's
+        # tag on the one ticker; Focused Disbelief's use lays it.
+        if best and self.has_state("sr.lowered"):
+            return 0, ""
         return best, why
 
     def fortification(self) -> tuple[int, str]:
@@ -1828,6 +1931,34 @@ class Actor:
                             out.append({"kind": "effect_ended", "ref": self.ref,
                                         "what": e.name or "the fire",
                                         "origin": e.origin})
+                elif isinstance(p.get("shed_save"), dict):
+                    # Feat loop b7-small: a temporary negative level's "new saving throw to
+                    # remove the negative level each day" (rules/drain.py), made with
+                    # the body's own modifiers, the levels' penalties among them.
+                    from .dice import d20_succeeds
+
+                    want = p["shed_save"]
+                    if dice is None:
+                        continue
+                    for _ in range(times):
+                        roll = dice.d20(self.save_modifiers(str(want.get("save") or "fort")),
+                                        label=f"Fortitude save to shed a {source}",
+                                        visibility="hidden")
+                        if d20_succeeds(roll, int(want.get("dc") or 0)):
+                            if self.remove_effects(match=lambda x, e=e: x is e):
+                                out.append({"kind": "effect_ended", "ref": self.ref,
+                                            "what": source, "origin": e.origin,
+                                            "roll": roll.total, "dc": want.get("dc")})
+                            break
+                        if want.get("or_permanent"):
+                            # Energy drain (UMR): "a failure makes it permanent" — the one
+                            # save spent, the level kept with no save left to make.
+                            e.periodic = [q for q in e.periodic if q is not p]
+                            e.payload = dict(e.payload or {}, permanent=True)
+                            out.append({"kind": "negative_level_permanent", "ref": self.ref,
+                                        "what": source, "origin": e.origin,
+                                        "roll": roll.total, "dc": want.get("dc")})
+                            break
                 elif isinstance(p.get("effect"), dict):
                     for _ in range(times):
                         out.extend(self._periodic_effect(p["effect"], source, e.origin, dice))
@@ -1943,7 +2074,10 @@ class Actor:
         eff = ActiveEffect(
             name=name, kind="affliction", key=key, source=source, origin=origin,
             tags=states.tags_for(key),
-            payload={"id": ident, "affliction": dict(aff)},
+            payload={"id": ident, "affliction": dict(aff),
+                     # Feat loop b4-maneuver: when it was taken, for Siphon Poison's "within
+                     # the first 2 rounds" (rules/maneuver_feats.py `contracted_at`).
+                     **_contracted_at()},
             periodic=[{"per": "round", "affliction": {
                 "wait": max(1, int(onset_rounds or every_rounds)),
                 "every": max(1, int(every_rounds)),
@@ -2306,6 +2440,7 @@ class Actor:
         worn = [str(s.get("target") or "")
                 for s, _, _ in self.worn_specs_of("immunity", walk=walk)]
         own = own + [w for w in worn if w and w not in own]
+        own = own + [w for w in _aura_immunities(self) if w not in own]
         if not self.char_class:
             return own
         from . import classfeatures
@@ -2879,15 +3014,27 @@ class Actor:
         document that declares its own `state.unable.*` tag stops actions without
         needing a row in the condition table.
         """
-        from . import states
-
         # Falls back to the name, then to a word, because the answer doubles as the
         # "" that means "nothing stops you". An effect carrying `state.unable.*` with no
         # key would otherwise block according to `has_state` and not according to
         # `can_act` — which is exactly the document-declared case `states.stops` promises
         # to serve.
-        return next((e.key or e.name or "unable to act" for e in self.effects
-                     if states.stops(e.tags, action)), "")
+        held = self.blocking_effect(action)
+        return (held.key or held.name or "unable to act") if held else ""
+
+    def blocking_effect(self, action: str = "any"):
+        """The effect stopping `action`, or None — the one `blocking_key` names.
+
+        Surprise last: it says whose turn it is, not what is wrong with the body. The
+        0.6.0 prover petrified a PC caught by a forage ambush, and the first stopping
+        effect in store order was the round's: "You are surprised and can only watch."
+        """
+        from . import states
+
+        stopping = [e for e in self.effects if states.stops(e.tags, action)]
+        return next((e for e in stopping if not any(
+            states.matches(t, states.SURPRISED) for t in e.tags)),
+            stopping[0] if stopping else None)
 
     def blocking_condition(self, action: str = "any") -> str | None:
         """The same answer as a display name, for a refusal the player reads."""
@@ -2910,7 +3057,11 @@ class Actor:
         written a condition on it — the tag layer widens the old tests, never narrows
         them.
         """
-        return self.hp < 0 or self.has_state("state.down")
+        # Diehard's body fighting on below 0 (`FIGHTING_ON`, feat loop b4-other) is the one
+        # creature below 0 still in the fight: the book's "act as if you were disabled".
+        if self.hp < 0 and not self.has_state(FIGHTING_ON):
+            return True
+        return self.has_state("state.down")
 
     @property
     def is_helpless(self) -> bool:
@@ -2971,7 +3122,8 @@ class Actor:
     # --- condition contributions --------------------------------------------------
 
     def concealment(self, attacker=None, *, light: str = "", fog: int = 0,
-                    light_ft: float | None = None) -> tuple[int, str]:
+                    light_ft: float | None = None,
+                    ctx: dict | None = None) -> tuple[int, str]:
         """The miss chance an attack against this creature must beat, and where it is from.
 
         Displacement, blur, entropic shield and blurred movement are *entirely* this and
@@ -3021,7 +3173,9 @@ class Actor:
         # kept an ability's ability_mod out of the score — and a cloak that blurs
         # its wearer had nowhere to reach at all. Still best-only: two 20% miss
         # chances are not 40% in 1e, and they are not 36% either.
-        for m in self._buff_mods("concealment", "miss_chance"):
+        # `ctx`: the blow's own facts, for a miss chance scoped to them — Wind Stance's
+        # "against ranged attacks" (feat loop b5-other, `{"weapon": {"ranged": true}}`).
+        for m in self._buff_mods("concealment", "miss_chance", ctx):
             if m.value > best:
                 best, why = m.value, m.source or "concealment"
         return best, why
@@ -3219,7 +3373,47 @@ class Actor:
 
         mods.extend(self._condition_mods("saves"))
         mods.extend(self._buff_mods("save_mod", save, ctx))
+        mods.extend(self._aura_mods(ctx))
         return stack(mods)
+
+    # A paladin's aura, the ally half (feat loop b4-other): `aura.save.<against>` on the
+    # paladin's class document is "Each ally within 10 feet of her gains a +4 morale bonus
+    # on saving throws against <fear | charm | compulsion> effects" (CRB, Paladin);
+    # `aura.wide.<against>` widens it to 20 feet and `aura.lasts.<against>` keeps it while
+    # she is unconscious (Ultimate Resolve, UM). All three auras print +4 morale.
+    AURA_SAVE, AURA_WIDE, AURA_LASTS = "aura.save", "aura.wide", "aura.lasts"
+
+    def _aura_mods(self, ctx: dict | None) -> list[Modifier]:
+        raw = (ctx or {}).get("against") or ()
+        against = {raw} if isinstance(raw, str) else set(raw)
+        scene = getattr(current_moment(), "scene", None)
+        here = getattr(scene, "actors", None) or {}
+        if not against or self.ref not in here:
+            return []
+        from . import position
+        from . import states as _states
+
+        out = []
+        for ref, other in here.items():
+            if ref == self.ref or other.is_dead or not position._same_side(
+                    scene, self.ref, ref):
+                continue
+            for tag in other.standing_tags():
+                if not _states.matches(str(tag), self.AURA_SAVE):
+                    continue
+                word = str(tag)[len(self.AURA_SAVE) + 1:]
+                if word not in against:
+                    continue
+                if other.is_down and not other.has_state(f"{self.AURA_LASTS}.{word}"):
+                    continue
+                reach = 20 if other.has_state(f"{self.AURA_WIDE}.{word}") else 10
+                try:
+                    feet = scene.distance_between(self.ref, ref)
+                except Exception:  # noqa: BLE001 - unplaced: nobody is measured
+                    feet = None
+                if feet is None or int(feet) <= reach:
+                    out.append(Modifier(4, f"{other.name}'s aura ({word})", "morale"))
+        return out
 
     # --- ability checks and concentration ---------------------------------------------
 
@@ -3311,6 +3505,11 @@ class Actor:
         (`{"multiply": 2, "scope": {"weapon": "$target"}}`), read live like every feat
         term; a printed stat block already holds its own."""
         row = self._weapon_stats(key)
+        # Feat loop b7-fixes: Cornugon Trip's "throw your spiked chain (as if it were a
+        # thrown weapon with a range increment of 10 feet)" — the document's
+        # `throws.<weapon>` tag gives the row a range increment it does not print.
+        if not row.get("range_ft") and self._feat_throws(row, key):
+            row = dict(row, range_ft=10)
         if row.get("stat_block") or row.get("crit_range_printed") is not None:
             return row
         mult = self._feat_threat(row, key)
@@ -3318,6 +3517,19 @@ class Actor:
             row = dict(row, crit_range_printed=int(row.get("crit_range", 20) or 20))
             row["crit_range"] = doubled_threat(row["crit_range_printed"], mult)
         return row
+
+    def _feat_throws(self, row: dict, key: str | None) -> bool:
+        """Whether a held feat document's tags make this weapon a thrown one
+        (`throws.<weapon key>`). Read off the feat list, not `has_state`: `weapon` is asked
+        on every roll, and the standing tags walk the whole sheet."""
+        if getattr(self, "_reading_feats", False) or not self.feats:
+            return False
+        from . import feats as feats_mod
+
+        base = str(row.get("crafted_base") or key or self.wielded_key() or "").strip().lower()
+        want = f"throws.{base}"
+        return bool(base) and any(want in ((feats_mod.document(raw) or {}).get("tags") or ())
+                                  for raw in self.feats)
 
     def _feat_threat(self, row: dict, key: str | None) -> int:
         """The best threat-range multiple a held feat document lays on this weapon."""
@@ -3328,8 +3540,10 @@ class Actor:
         base = str(row.get("crafted_base") or key or self.wielded_key()).strip().lower()
         ctx = {"weapon": {"key": base}}
         best = 1
+        from . import strike_feats
+
         for raw in self.feats:
-            doc = feats_mod.document(raw)
+            doc = strike_feats.widen(self, feats_mod.document(raw))
             spec = (doc or {}).get("crit_range")
             if isinstance(spec, dict) and _scope_holds(spec.get("scope"), doc, ctx):
                 best = max(best, int(spec.get("multiply", 2) or 2))
@@ -3362,6 +3576,19 @@ class Actor:
                 and (self.has_state(STRIKES_EITHER_WAY)
                      or self.has_state(classfeatures.UNARMED_STRIKE)):
             row = dict(row, nonlethal=False)
+        # Feat loop b6-partials: Boar Style's "bludgeoning damage or slashing damage with
+        # your unarmed strikes", Snake Style's and Boar Ferocity's piercing, Tiger Style's
+        # slashing — a document tag `unarmed.damage.<type>`. The fist stays bludgeoning
+        # and strikes as each named type too (a damage reduction naming one is passed),
+        # the book's "changing damage type is a free action" taken as always the better.
+        if str(row.get("name", "")).lower().startswith("unarmed strike") \
+                and not (row.get("stat_block") or row.get("natural")
+                         or row.get("granted_by")):
+            kinds = [str(t).rsplit(".", 1)[-1] for t in self.standing_tags()
+                     if str(t).startswith(UNARMED_DAMAGE + ".")]
+            have = list(row.get("strikes_as") or ())
+            if any(k not in have for k in kinds):
+                row = dict(row, strikes_as=have + [k for k in kinds if k not in have])
         if not self.char_class or row.get("stat_block") or row.get("natural") \
                 or row.get("granted_by"):
             return row
@@ -3446,6 +3673,15 @@ class Actor:
             row["damage"] = die
             row["bash_plus"] = 1
             # "Acts as a +1 weapon": magic for damage reduction, as any +1 is.
+            row["strikes_as"] = sorted(set(row.get("strikes_as") or ()) | {"magic"})
+        # Shield Master (CRB): "Add your shield's enhancement bonus to attacks and damage
+        # rolls made with the shield as if it was a weapon enhancement bonus" - one
+        # enhancement with bashing's +1, the better taken (feat loop b4).
+        from . import strike_feats
+
+        enh = strike_feats.shield_enhancement(self, rec)
+        if enh > int(row.get("bash_plus") or 0):
+            row["bash_plus"] = enh
             row["strikes_as"] = sorted(set(row.get("strikes_as") or ()) | {"magic"})
         return row
 
@@ -3967,6 +4203,12 @@ class Actor:
         # carries its attacks in the race documents' shape, damage keyed by size.
         borrowed = [w for e in self.effects if isinstance(e.payload, dict)
                     for w in (e.payload.get("natural_weapons") or ())]
+        # Feat loop b4-moves: a feat's own natural attack (Razortusk's bite), read live off
+        # its document as every feat term is, so dropping the feat drops the jaws.
+        from . import feats as _feats_mod
+
+        borrowed += [w for raw in self.feats or ()
+                     for w in ((_feats_mod.document(raw) or {}).get("natural_weapons") or ())]
         doc = animal_companion.natural_weapon_doc(self) or self._race_doc() or {}
         if borrowed:
             doc = {**doc, "weapons": borrowed + list(doc.get("weapons") or ())}
@@ -3992,8 +4234,8 @@ class Actor:
                 # Natural Attacks; d20pfsrd.com/bestiary/rules-for-monsters/
                 # universal-monster-rules/#Natural_Attacks). One attack in all, counted
                 # across the body's whole list.
-                "sole": sum(int(x.get("count", 1) or 1)
-                            for x in doc.get("weapons") or ()) == 1,
+                "sole": bool(w.get("sole", sum(int(x.get("count", 1) or 1)
+                                               for x in doc.get("weapons") or ()) == 1)),
                 "hands": 0,
             })
             return base
@@ -4126,9 +4368,33 @@ class Actor:
         base = str(w.get("crafted_base") or weapons_mod.key_for(str(weapon_key or "")) or "")
         if base and self.has_state(f"{LETHALITY_EITHER}.{base}"):
             return ""
+        # Bludgeoner (UC): "You take no penalty on attack rolls for using a lethal
+        # bludgeoning weapon to deal nonlethal damage" - that direction only (feat loop b3).
+        if wanted == "nonlethal" and usual == "lethal" \
+                and "bludgeoning" in str(w.get("type") or "").lower() \
+                and self.has_state(PULLS_BLUDGEONING):
+            return ""
+        # Stage Combatant (UC, feat loop b4-other): "When you make an attack with a weapon
+        # that you have Weapon Focus in, you take no penalty on the attack roll when you
+        # are attempting to make an attack that deals ... nonlethal damage."
+        if wanted == "nonlethal" and self.has_state(PULLS_FOCUSED) and base \
+                and base in self._focus_weapons():
+            return ""
         if wanted == "nonlethal":
             return f"pulling the blow with a {w['name']} (non-lethal)"
         return f"striking to kill with a {w['name']}"
+
+    def _focus_weapons(self) -> set[str]:
+        """The weapon keys this creature's Weapon Focus feats name (a pick each)."""
+        from . import feats as feats_mod
+        from . import weapons as weapons_mod
+
+        out = set()
+        for raw in self.feats or ():
+            feat, pick = feats_mod.resolve(raw)
+            if feat is not None and feat.id == "weapon-focus" and pick:
+                out.add(str(weapons_mod.key_for(pick) or pick).strip().lower())
+        return out
 
     def attack_modifiers(
         self, weapon_key: str | None = None, iteration: int = 0,
@@ -4192,7 +4458,10 @@ class Actor:
             if am:
                 mods.append(Modifier(am, label))
 
-            if not self.is_proficient(key):
+            from . import strike_feats
+
+            if not self.is_proficient(key) \
+                    and not strike_feats.improvised_waived(self, key, w, thrown):
                 # Improved Improvisation (ARG): "Your nonproficiency penalty with weapons,
                 # armor, and shields is halved" — its document's tag (feat loop b2).
                 halved = self.has_state(NONPROFICIENCY_HALVED)
@@ -4243,7 +4512,11 @@ class Actor:
         swap = self.lethality_swap(key, lethality) if lethality else ""
         if swap:
             mods.append(Modifier(LETHALITY_SWAP_PENALTY, swap))
-        if hand:
+        # Shield Master (CRB): "You do not suffer any penalties on attack rolls made with
+        # a shield while you are wielding another weapon" (feat loop b4).
+        from . import strike_feats
+
+        if hand and not strike_feats.shield_unpenalised(self, w):
             mods.append(self.two_weapon_penalty(hand, off_light))
         # CRB, Combat, Charge: "you get a +2 bonus on the attack roll". On the charge's own
         # blow only; the -2 AC is the stance the engine lays (`Engine._stance_terms`).
@@ -4387,6 +4660,12 @@ class Actor:
         extra = [0] * int(self.weapon(weapon_key).get("extra_attacks", 0) or 0)
         if self.flat_attack is not None:
             return [0] + extra + bonus
+        # Feat loop b5-core: a crossbow whose reload takes an action fires once in a full
+        # attack (Rapid Reload's Normal, CRB); the extra shots would each need a reload.
+        from . import reloading
+
+        if reloading.one_shot(self, weapon_key or self.equipped or ""):
+            return [0]
         # A natural weapon never takes iteratives: "You do not receive additional natural
         # attacks for a high base attack bonus. Instead, you receive additional attack
         # rolls for multiple limb and body parts capable of making the attack" (CRB,
@@ -4695,12 +4974,26 @@ class Actor:
             mods = [m for m in mods if m.source != "Dex"] + [Modifier(-5, "Dex 0 (helpless)")]
             if against == "melee":
                 mods.append(Modifier(-4, "helpless, against melee"))
+        # Feat loop b4-maneuver: a rider's shield lent to the steed (Mounted Shield).
+        from . import maneuver_feats
+
+        mods.extend(maneuver_feats.lent_shield(self))
+        # Feat loop b5-maneuver: Favored Defense, Blundering Defense.
+        mods.extend(maneuver_feats.ac_terms(self, attacker, loses_dex))
+        from . import spell_feats                       # feat loop b5-spells
+
+        mods.extend(spell_feats.covering(self))
         return stack(mods)
 
     def _ac_context(self, against: str, attacker=None, opportunity: bool = False) -> dict:
         """The roll context an AC is asked in: the attack's kind, who makes it, and
         whether they flank this creature on the board of the moment."""
         ctx: dict = {"attack": against, "flanked": False}
+        # The moment, for the board questions an AC term may ask (feat loop b3: Duck and
+        # Cover's ally beside wielding a shield), as the CMD line passes it.
+        sit = situation_of(self)
+        if sit is not None:
+            ctx["situation"] = sit
         if opportunity:
             ctx["opportunity"] = True
         if attacker is not None:
@@ -4847,16 +5140,29 @@ class Actor:
         return sum(m.value for m in self.ac_modifiers(against, flat_footed, attacker,
                                                       provoked_by))
 
+    def _magic_held_off(self):
+        """Which of this creature's effects contribute nothing right now: every magical
+        one while `MAGIC_SUPPRESSED` holds, and one spell's own while an effect suppressing
+        it holds (feat loop b7-fixes: Shatterspell's "suppresses the effect for 1 round";
+        `dispel.sunder` lays it, its payload naming the spell's `origin`). Read live, so
+        the suppression's end gives the numbers back; the spell's clock runs underneath."""
+        from .dispel import SUPPRESSES
+
+        every = self.has_state(MAGIC_SUPPRESSED)
+        quiet = {str((e.payload or {}).get(SUPPRESSES)) for e in self.effects
+                 if (e.payload or {}).get(SUPPRESSES)}
+        return lambda e: (every and is_magical(e)) or (bool(quiet) and e.origin in quiet)
+
     def _scoped_effect_mods(self, kind: str, target: str, ctx: dict) -> list[Modifier]:
         """Only the effect modifiers that carry a scope (`vs`, `when`) and hold for ctx.
 
         The other half of `_buff_mods`' scope check, for a builder whose ordinary read
         has no context: the AC line. See `_effect_scope_holds`."""
         want = str(target).lower()
-        held_off = self.has_state(MAGIC_SUPPRESSED)
+        held_off = self._magic_held_off()
         out: list[Modifier] = []
         for e in self.effects:
-            if held_off and is_magical(e):
+            if held_off(e):
                 continue
             for m in e.modifiers:
                 amount = int(m.get("amount", 0) or 0)
@@ -4882,6 +5188,9 @@ class Actor:
     def cmb_modifiers(self, maneuver: str | None = None,
                       power_attack: bool = False, choices=(),
                       defender=None) -> list[Modifier]:
+        # Feat loop b7-fixes: Power Attack's -1 "on all melee attack rolls and combat
+        # maneuver checks" holds until the bearer's next turn (its stance).
+        power_attack = power_attack or self.has_state("buff.stance.power-attack")
         # Tiny or smaller creatures use Dex in place of Str for CMB, and so does a feat
         # document's `cmb_ability` (Agile Maneuvers, which did nothing before 2026-11-15).
         uses_dex = self.size in ("fine", "diminutive", "tiny")
@@ -4979,6 +5288,9 @@ class Actor:
         if sit is not None:
             ctx["situation"] = sit
         mods.extend(self._buff_mods("combat_mod", "cmd", ctx or None))
+        from . import maneuver_feats                       # feat loop b5-maneuver
+
+        mods.extend(maneuver_feats.cmd_terms(self, attacker))
         return stack([m for m in mods if m.value])
 
     def cmd(self, flat_footed: bool = False) -> int:
@@ -5097,6 +5409,11 @@ class Actor:
                         if e.kind != "temp_hp"
                         or (source is not None and e.source != source)]
         return gone
+
+    def healing_extra(self) -> int:
+        """What a heal by rest or by magic adds (`healing_extra` terms: Fast Healer)."""
+        return max(0, sum(m.value for m in stack(self._buff_mods("combat_mod",
+                                                                 "healing_extra"))))
 
     def heal(self, amount: int) -> int:
         """Healing restores real hit points only, and never past your maximum.
@@ -5249,7 +5566,14 @@ class Actor:
         # that nothing else bypasses differently (same bypass: 1/— onto a barbarian's
         # 1/— is 2/—). Best-only still picks among the results. Before 2026-10-30 the
         # paint's 1 beside a 7th-level barbarian's 1/— was best-of-two: still 1.
-        adders = [e for e in self.effects if e.kind == "damage_reduction"
+        # Feat loop b6-rules: Stalwart's "If you are denied your Dexterity bonus to AC, you
+        # are also denied this DR" - a `needs_dex` DR is not there while exposed.
+        exposed = self.loses_dex_to_ac
+
+        def off(e) -> bool:
+            return exposed and bool((e.payload or {}).get("needs_dex"))
+
+        adders = [e for e in self.effects if e.kind == "damage_reduction" and not off(e)
                   and str((e.payload or {}).get("stacks_with") or "") == "class"]
         for e in adders:
             d = dict(e.payload or {})
@@ -5279,7 +5603,7 @@ class Actor:
         for e in self.effects:
             if e.kind == "damage_reduction":
                 d = dict(e.payload or {})
-                if int(d.get("amount", 0) or 0) > 0 and wants(d):
+                if int(d.get("amount", 0) or 0) > 0 and wants(d) and not off(e):
                     pool.append(Reduction(int(d["amount"]),
                                           str(d.get("bypass") or ""),
                                           e.source or e.name))
@@ -5288,15 +5612,28 @@ class Actor:
             if isinstance(d, dict) and int(d.get("amount", 0) or 0) > 0 and wants(d):
                 pool.append(Reduction(int(d["amount"]), str(d.get("bypass") or ""),
                                       e.source or e.name))
-        usable = [r for r in pool if r.amount > 0 and not r.bypassed_by(traits)]
+        # Feat loop b4-other: a term's DR/— through the funnel (Body Mastery's 2/-), each
+        # source its own Reduction so best-only still holds.
+        for m in self._buff_mods("combat_mod", "dr"):
+            pool.append(Reduction(int(m.value), "", m.source))
+        # Feat loop b6-partials: the blow's own physical type passes a DR naming it (CRB,
+        # Damage Reduction: a skeleton's DR 5/bludgeoning is "overcome by bludgeoning
+        # weapons"). Measured before: only `strikes_as` traits were asked, so a mace met
+        # the skeleton's full 5 and a slashing fist had nothing to change.
+        own = tuple(w for w in ("bludgeoning", "piercing", "slashing")
+                    if w in str(dtype or "").lower())
+        usable = [r for r in pool if r.amount > 0 and not r.bypassed_by(tuple(traits) + own)]
         # A blow that passes DR by its own rule rather than by what it is made of: a
         # smite "bypasses any DR the creature might possess" (CRB p.61), Artificer's Touch
         # "bypasses an amount of damage reduction ... equal to your cleric level" (CRB
         # Artifice domain). Neither is a material, so neither can be a bypass word.
         cut = dr_ignored(traits)
-        if cut:
-            usable = [Reduction(r.amount - cut, r.bypass, r.source)
-                      for r in usable if r.amount > cut]
+        # Feat loop b4: `ignores_typed_dr:N` passes N of a DR with a bypass and none of
+        # DR x/— (Greater Penetrating Strike's 10, Punch Through's 5).
+        typed = typed_dr_ignored(traits)
+        if cut or typed:
+            usable = [Reduction(r.amount - c, r.bypass, r.source) for r in usable
+                      for c in [max(cut, typed if _typed_dr(r) else 0)] if r.amount > c]
         return max(usable, key=lambda r: r.amount) if usable else None
 
     # --- non-lethal damage ---------------------------------------------------------------
@@ -5539,6 +5876,15 @@ class Actor:
         fell = _troops.settle(self.troop, self.hp) if self.troop is not None else 0
         if self.troop is not None:
             self.size = _troops.size_for(self.troop.members or 1)
+        # Cold Celerity (People of the North, feat loop b5-spells): "you gain the same
+        # bonuses for 1 round after any round in which you take cold damage" — the rest of
+        # this round and the next, a tagged effect its document's terms ask for.
+        if taken + absorbed > 0 and normalise_damage_type(dtype) == "cold" \
+                and self.has_state(COLD_QUICKENS):
+            self.apply_effect(ActiveEffect(
+                name="quickened by the cold", kind="buff", key="cold-quickened",
+                source="cold damage", origin="rule:cold-celerity", duration="rounds",
+                rounds_left=2, tags=(COLD_QUICKENED,)))
         return {
             "rolled": rolled + warded, "type": normalise_damage_type(dtype),
             # Reported even when they did nothing, because the visible bookkeeping is the
@@ -6075,14 +6421,23 @@ class Actor:
 
         doc = self._creature_doc() or {}
         walk = self._worn_walk()                 # one walk for both readers below
-        out.extend(_states.type_tags(doc.get("creature_type"), doc.get("subtype"),
-                                     self._immunities(walk)))
+        typed = _states.type_tags(doc.get("creature_type"), doc.get("subtype"),
+                                  self._immunities(walk))
+        out.extend(typed)
+        # Feat loop b7-fixes: "since undead are powered by negative energy" (CRB, Cure
+        # Light Wounds), every undead body holds the family inflict and cure ask.
+        if _states.UNDEAD in typed:
+            out.append(_states.NEGATIVE_HEALS_SPELLS)
         # What carried gear grants (content/rules/gear.json, 2026-10-01): a bedroll is
         # `gear.bedding`, a tent `gear.shelter`. Live-read from the pack like a feat
         # from the feat list, so the bedroll sold is the bedding gone.
         from . import gear as _gear
 
         out.extend(_gear.tags(self))
+        # Feat loop b6-rules: a helmet worn, `gear.helmet` (rules/helmet.py).
+        from . import helmet as _helmet
+
+        out.extend(_helmet.tags(self))
         # What is worn and wielded gives (enchanting contracts §4): a sense while worn —
         # goggles of night's `sense.darkvision` — and every bound property's
         # `property.<id>` tag on the suit, the shield and the weapon in hand, which a
@@ -6270,6 +6625,14 @@ class Actor:
         into a save could not be taken away by an effect, and this is the modifier
         funnel's own argument applied to movement.
         """
+        out = {"land": self.speed_feet}
+        out.update(self._movement_modes_read())
+        # Grounded (Wingclipper's clipped wing, feat loop b3): no flight while it holds.
+        if self.has_state("state.grounded"):
+            out.pop("fly", None)
+        return out
+
+    def _movement_modes_read(self) -> dict[str, int]:
         out = {"land": self.speed_feet}
         doc = self._creature_doc()
         if doc:
@@ -6481,6 +6844,18 @@ class Actor:
         # The multiple of Strength this swing's damage takes (`strength_share`): Power
         # Attack's two rungs ask it, as the book ties them to the same three cases.
         weapon["strength_share"] = share if share is not None else self.strength_share(w)
+        # Feat loop b5-spells: Legacy of the Crusade's "good-aligned weapons" — the weapon
+        # strikes as good (a holy weapon's layer, an aligned blade's `strikes_as`).
+        weapon["good"] = "good" in (w.get("strikes_as") or ())
+        # Feat loop b7-small: Tiger Style's "your slashing unarmed strike" — the type's
+        # word, or a fist that strikes as slashing (`unarmed.damage.slashing`).
+        weapon["slashing"] = "slashing" in str(w.get("type") or "").lower()             or "slashing" in (w.get("strikes_as") or ())
+        # Feat loop b6-partials: Power Attack's "cannot be used with touch attacks or
+        # effects that do not deal hit point damage" (CRB) — a printed touch, and a
+        # printed blow whose damage is to an ability (a shadow's Strength touch).
+        printed = w.get("stat_block") or {}
+        weapon["touch"] = bool(printed.get("touch"))
+        weapon["hp_damage"] = not printed.get("ability")
         rec = w.get("crafted_record")
         if isinstance(rec, dict):
             weapon["key"] = str(w.get("crafted_base") or key)
@@ -6619,8 +6994,10 @@ class Actor:
         # keyed by id and target (Weapon Focus (longsword) and (dagger) are two).
         seen: set[tuple[str, str]] = set()
         try:
+            from . import strike_feats
+
             for raw in self.feats:
-                doc = feats_mod.document(raw)
+                doc = strike_feats.widen(self, feats_mod.document(raw))
                 if not doc:
                     continue
                 key = (doc["id"], str(doc.get("target") or ""))
@@ -6654,8 +7031,11 @@ class Actor:
                     # `bearer` (light armour, a shield, a light load) is answered off the
                     # character by the class documents' reader, which hands the rest of
                     # the clause to `_when_holds` — one grammar, never a second copy.
+                    # The feat's parenthetical is the clause's `$pick` (feat loop b3:
+                    # Mage of the Wild (forest)'s "in a terrain type you have selected").
                     if not _scope_holds(spec.get("scope"), doc, ctx) \
-                            or not classfeatures.holds(spec.get("when"), self, ctx):
+                            or not classfeatures.holds(spec.get("when"), self, ctx,
+                                                       str(doc.get("target") or "")):
                         continue
                     if spec.get("formula"):
                         # A skill term may ask `ranks`: the ranks in the skill it lands
@@ -6705,9 +7085,49 @@ class Actor:
         if "allies_threatening" in text:
             out["allies_threatening"] = len(self.allies_threatening_with(
                 fid, (ctx or {}).get("target_actor")))
+        if "allies_flanking" in text or "streak" in text:
+            # Feat loop b4-maneuver (Topple Foe): rules/maneuver_feats.py answers both.
+            from . import maneuver_feats
+
+            out.update(maneuver_feats.formula_names(self, fid, (ctx or {}).get("target_actor")))
+        if "allies_10" in text:
+            out["allies_10"] = len(self.adjacent_allies_with(fid, within=10))
+        if "shield_ac" in text:
+            out["shield_ac"] = self._shield_ac_for_feats()
         if "allies" in text:
             out["allies"] = len(self.adjacent_allies_with(fid))
+        if "weapon_dice" in text:
+            # The extra weapon dice the held feats' `weapon_dice` terms grant (feat loop
+            # b3): Devastating Strike's "+2 bonus on each extra weapon damage dice roll
+            # those feats grant (+6 maximum)". Counted off the documents, not the funnel,
+            # because this is read from inside the feat reader.
+            from . import feats as feats_mod
+
+            out["weapon_dice"] = sum(
+                int(m.get("amount") or 0)
+                for doc in {d["id"]: d for d in (feats_mod.document(r) for r in self.feats)
+                            if d}.values()
+                for m in doc.get("modifiers") or ()
+                if m.get("type") == "combat_mod" and m.get("target") == "weapon_dice")
         return out
+
+    def _shield_ac_for_feats(self) -> int:
+        """Covering Shield (Dragonslayer's Handbook, feat loop b5-spells): "your shield's
+        base bonus to armor class plus any bonuses granted by feats or class abilities" —
+        the shield's own table bonus (no enhancement) and every held feat's AC term that
+        asks for a shield on the arm (Shield Focus's +1). 0 with no shield."""
+        from . import feats as feats_mod
+
+        base = int((self.shield_stats() or {}).get("ac", 0) or 0)
+        if base <= 0:
+            return 0
+        held = {d["id"]: d for d in (feats_mod.document(r) for r in self.feats) if d}
+        return base + sum(
+            int(m.get("amount") or 0) for d in held.values()
+            for m in d.get("modifiers") or ()
+            if m.get("type") == "combat_mod" and m.get("target") == "ac"
+            and ((m.get("when") or {}).get("bearer") or {}).get("shield") is True
+            and set(m.get("when") or {}) == {"bearer"})
 
     def allies_threatening_with(self, fid: str, foe) -> list:
         """The allies (same side, up) who hold feat `fid` and threaten `foe` on the board
@@ -6729,9 +7149,10 @@ class Actor:
                 and position._same_side(scene, self.ref, ref)
                 and reactions.threatens(scene, ref, square, getattr(foe, "size", "medium"))]
 
-    def adjacent_allies_with(self, fid: str) -> list:
-        """The allies beside this creature (same side, up, within 5 ft) who hold feat
-        `fid` — the teamwork-shaped feats' one question (see `_feat_formula_extra`)."""
+    def adjacent_allies_with(self, fid: str, within: int = 5) -> list:
+        """The allies beside this creature (same side, up, within `within` ft, 5 unless
+        said) who hold feat `fid` — the teamwork-shaped feats' one question (see
+        `_feat_formula_extra`)."""
         from . import feats as feats_mod
         from . import position
 
@@ -6750,7 +7171,7 @@ class Actor:
                 feet = scene.distance_between(self.ref, ref)
             except Exception:  # noqa: BLE001 - an unplaced body is unmeasured, not a crash
                 feet = None
-            if feet is None or int(feet) <= 5:
+            if feet is None or int(feet) <= int(within):
                 out.append(other)
         return out
 
@@ -6795,7 +7216,7 @@ class Actor:
         """The favoured class bonus taken in hit points: one for every level the player
         chose "hp" for (CRB p.31, `favoured`). Read here, beside the feat channel, so
         `set_hp_max` takes out exactly what the read adds."""
-        return sum(1 for b in self.favoured or () if b == "hp")
+        return sum(1 for b in self.favoured or () if b in ("hp", "both"))
 
     def hp_max_modifiers(self) -> list["Modifier"]:
         """What the maximum is made of, itemised the way AC is.
@@ -6838,7 +7259,7 @@ class Actor:
         # Magic held off (null skymetal's recoil, `MAGIC_SUPPRESSED`): a spell's buff contributes
         # nothing while the suppressing effect holds and everything again when it ends —
         # the effect is not removed, its contribution is (law 2, read live).
-        held_off = self.has_state(MAGIC_SUPPRESSED)
+        held_off = self._magic_held_off()
         # Untyped bonuses "always stack, unless they are from the same source" (CRB,
         # Common Terms). Between two separate effects with one source — the same jar's
         # untyped bonus landed twice by two doors, a stacking effect reapplied — the better
@@ -6847,7 +7268,7 @@ class Actor:
         # it is a label one document splits into several terms (dice.stack says why).
         untyped_best: dict[str, tuple[int, int]] = {}
         for e in self.effects:
-            if held_off and is_magical(e):
+            if held_off(e):
                 continue
             for m in e.modifiers:
                 amount = int(m.get("amount", 0) or 0)
@@ -6900,8 +7321,13 @@ class Actor:
         q = (query or "").strip().lower()
         if not q:
             return []
+        # A `recovery.*` family says what ends a state whatever kind of effect holds it:
+        # the climbing situation and smite evil's buff both carry `recovery.rest`, and a
+        # night's sleep swept neither (feat loop b4). Any other query stays on conditions,
+        # so "attitude" or "fatigued" never reaches into a buff.
+        anykind = states.matches(q, "recovery")
         gone = self.remove_effects(
-            kind="condition",
+            kind=None if anykind else "condition",
             match=lambda e: any(states.matches(str(t), q) for t in e.tags))
         return [e.key for e in gone]
 
@@ -6979,17 +7405,43 @@ class Actor:
             # and a lungful of water does not. The rule lives here with the other
             # thresholds because this is the one place that owns what a hit point total
             # means, and `Engine.breathe` owns only the schedule that got them here.
-            if self.has_state("ferocity"):
+            fights_on = self.hp < 0 and self.has_state(DYING_FIGHTS_ON) \
+                and not self.has_state("state.down.unconscious") and not self.drown_failures
+            # Feat loop b5-core: ferocity (Bestiary, Universal Monster Rules) fights on
+            # below 0 as Diehard does, staggered, losing a point a round (`_ferocious`).
+            ferocious = not fights_on and self.hp < 0 and self.has_state("ferocity") \
+                and not self.has_state("state.down.unconscious") and not self.drown_failures
+            # Orc Ferocity: the day's one round, or the round already running (its
+            # `FIGHTING_ON` held); spent, a second fall that day falls as anybody does.
+            orc = not fights_on and not ferocious and self.hp < 0 \
+                and self.has_state(ORC_FEROCITY) \
+                and (not self.has_state(ORC_FEROCITY_SPENT) or self.has_state(FIGHTING_ON)) \
+                and not self.has_state("state.down.unconscious") and not self.drown_failures
+            if ferocious:
+                changed.extend(self._ferocious())
+            elif orc:
+                changed.extend(self._orc_ferocity())
+            elif fights_on:
+                changed.extend(self._fight_on())
+            fights_on = fights_on or ferocious or orc
+            if fights_on:
+                pass
+            elif self.has_state("ferocity"):
                 if not self.has_state("state.impaired.staggered"):
                     self.add_condition("staggered", source="ferocity")
                     changed.append("staggered")
             elif not self.has_condition("unconscious"):
+                # A body that was fighting on "as if disabled" (Orc Ferocity's round run
+                # out) is not disabled once it falls: the rung is left behind.
+                from . import states as _st
+
+                self.remove_condition(_st.DISABLED_KEY)
                 self.add_condition("unconscious", source="hit points")
                 changed.append("unconscious")
             # Stabilising once keeps you stable; fresh damage starts it again. Not at
             # exactly 0, though: a drowning character is unconscious for a round BEFORE
             # they start dying, which is the middle rung of the three-round fall.
-            if self.hp < 0 and not self.has_condition("stable") \
+            if self.hp < 0 and not fights_on and not self.has_condition("stable") \
                     and not self.has_condition("dying"):
                 self.add_condition("dying", source="hit points")
                 changed.append("dying")
@@ -7001,6 +7453,94 @@ class Actor:
 
         changed.extend(self.apply_nonlethal_state())
         return changed
+
+    def _ferocious(self) -> list[str]:
+        """Ferocity (Bestiary, Universal Monster Rules): "remains conscious and can continue
+        fighting even if its hit point total is below 0. The creature is still staggered and
+        loses 1 hit point each round. A creature with ferocity still dies when its hit point
+        total reaches a negative amount equal to its Constitution score" (`death_floor`).
+        Measured before (feat loop b5-core): the tag laid staggered and the body went on to
+        `dying` anyway — down, out of the fight, rolling to stabilise. Diehard's
+        `FIGHTING_ON` is the one state that keeps a body below 0 in the fight; the point a
+        round is its `periodic`, run in played rounds, and it never stabilises."""
+        from . import states
+
+        out = []
+        if not self.has_state("state.impaired.staggered"):
+            self.add_condition(states.STAGGERED_KEY, source="ferocity")
+            out.append(states.STAGGERED_KEY)
+        if not self.has_state(FIGHTING_ON):
+            self.apply_effect(ActiveEffect(
+                name="fighting on below 0", kind="situation", key="fighting-on",
+                source="Ferocity", origin="rule:ferocity",
+                tags=(FIGHTING_ON, "recovery.hit-points"),
+                periodic=[{"damage": "1", "damage_type": "untyped"}]))
+            out.append("fighting on")
+        return out
+
+    def _orc_ferocity(self) -> list[str]:
+        """Orc Ferocity (CRB, Half-Orc): "Once per day, when a half-orc is brought below 0
+        hit points but not killed, he can fight on for 1 more round as if disabled. At the
+        end of his next turn, unless brought to above 0 hit points, he immediately falls
+        unconscious and begins dying." Disabled (its strain is `Engine._disabled_strain`'s,
+        asked of `FIGHTING_ON`), never staggered, the day's use marked under
+        `recovery.rest`. The round ends with the bearer's next turn (`ends_when`
+        `end_of_next_turn`, `Scene._next_able`); two round boundaries are the backstop for
+        a body never given a turn. Healing above 0 sweeps it with `recovery.hit-points`."""
+        from . import states
+
+        out = []
+        if not self.has_state(FIGHTING_ON):
+            if not self.has_state(ORC_FEROCITY_SPENT):
+                self.apply_effect(ActiveEffect(
+                    name="orc ferocity spent", kind="situation", key="orc-ferocity-spent",
+                    source="Orc Ferocity (today's)", origin="rule:orc-ferocity",
+                    tags=(ORC_FEROCITY_SPENT, "recovery.rest")))
+            self.apply_effect(ActiveEffect(
+                name="fighting on below 0", kind="situation", key="orc-ferocity",
+                source="Orc Ferocity", origin="rule:orc-ferocity",
+                duration="rounds", rounds_left=2,
+                tags=(FIGHTING_ON, "recovery.hit-points"),
+                payload={"ends_when": {"end_of_next_turn": True}}))
+            out.append("orc ferocity")            # told (`Engine._STATE_SAID`), law 3
+        if not self.has_state("state.impaired.disabled"):
+            self.add_condition(states.DISABLED_KEY, source="Orc Ferocity")
+            out.append(states.DISABLED_KEY)
+        return out
+
+    def _fight_on(self) -> list[str]:
+        """Diehard's choice, taken (CRB): "You may choose to act as if you were disabled,
+        rather than dying ... When using this feat, you are staggered. You can take a move
+        action without further injuring yourself, but if you perform any standard action
+        ... you take 1 point of damage after completing the act." Below 0 with
+        `dying.fights-on`: disabled (the strain is `Engine._disabled_strain`'s), staggered
+        unless `deathless.unstaggered` (Deathless Initiate), never dying ("you
+        automatically stabilize"), and `FIGHTING_ON` held while it lasts — the state the
+        Deathless feats' terms ask, swept with `recovery.hit-points` when healed above 0.
+        Owner call: a holder always fights on; the choice is the reason to take the feat
+        (feat loop b4-other)."""
+        from . import states
+
+        out = []
+        # Deathless Initiate: "You are not staggered while using the Diehard feat, but if
+        # you take a move and a standard action or a full-round action ... you take 1
+        # point of damage" — a whole turn, so neither staggered nor disabled's one-action
+        # limit is laid (owner call); the strain is `Engine._disabled_strain`'s, asked of
+        # `FIGHTING_ON`.
+        if not self.has_state(FIGHTS_UNSTAGGERED):
+            if not self.has_state("state.impaired.disabled"):
+                self.add_condition(states.DISABLED_KEY, source="Diehard")
+                out.append(states.DISABLED_KEY)
+            if not self.has_state("state.impaired.staggered"):
+                self.add_condition(states.STAGGERED_KEY, source="Diehard")
+                out.append(states.STAGGERED_KEY)
+        if not self.has_state(FIGHTING_ON):
+            self.apply_effect(ActiveEffect(
+                name="fighting on below 0", kind="situation", key="fighting-on",
+                source="Diehard", origin="rule:diehard",
+                tags=(FIGHTING_ON, "recovery.hit-points")))
+            out.append("fighting on")             # told (`Engine._STATE_SAID`), law 3
+        return out
 
     def apply_nonlethal_state(self) -> list[str]:
         """Non-lethal damage against its own threshold.
@@ -7072,6 +7612,13 @@ class Actor:
         if self.has_state("care.long-term"):
             per_level *= 2
             self.remove_effects(source="rule:long-term-care")
+        # Attuned to the Wild (ARG, feat loop b4-other): "While you are in your selected
+        # terrain type, your natural healing rate (the amount of hit points and ability
+        # damage you heal from a full night's rest) doubles" — a term of 1 is one more
+        # rate's worth (doubled), stacking by type as every term does; the feat taken
+        # twice is two terrains, never two terms at once ("Its effects do not stack").
+        per_level *= 1 + max(0, sum(m.value for m in stack(
+            self._buff_mods("combat_mod", "natural_healing"))))
         hours = 24 if kind == "bed rest" else 8
         slept = max(hours, int(slept)) if slept is not None else hours
 
@@ -7086,11 +7633,18 @@ class Actor:
         # a homunculus at 3 of 11 rose to 4 after a night, and a broken one at -5 to 1.
         if not self.has_state(CONSTRUCT):
             self.hp = min(self.hp_max, floor + per_level * max(1, self.level))
+            # Fast Healer (APG): "When you regain hit points by resting ... you recover
+            # additional hit points equal to half your Constitution modifier (minimum +1)".
+            if self.hp > floor:
+                self.hp = min(self.hp_max, self.hp + self.healing_extra())
 
         # You stand up in the morning. Waking still prone, shaken and entangled from a
         # fight the night before is the sort of stale state that quietly poisons every
         # roll for the rest of the campaign.
         self.clear_states("recovery.rest")
+        # What lasts "for that day" and is "lost" at the next rest (Raging Deathblow's
+        # extra rounds, feat loop b3): an effect of any kind carrying this tag.
+        self.remove_effects(match=lambda e: UNTIL_REST in e.tags)
         # A night's sleep is what fatigue is for, by the hour (CRB Appendix 2): an hour
         # turns exhaustion into fatigue, and eight more lift the fatigue. Except the fatigue
         # thirst and hunger leave: "Characters who have taken nonlethal damage from lack of
@@ -7208,7 +7762,26 @@ class Actor:
         if casting.is_caster(self):
             got = casting.ensure_prepared(self, reason="rest")
             prepared = casting.prepared_said(self, got)
+        said = self._meditate() if kind == "night" else ""
+        prepared = f"{prepared} {said}".strip()
         return dict(result, levelled=levelled, refilled=refilled, prepared=prepared)
+
+    def _meditate(self) -> str:
+        """Meditation Master's hour (F&P): "When you meditate for at least 1 hour after
+        getting at least 8 hours of rest" — taken at the end of every full night by a
+        holder of the `meditation.master` tag, the way the owner's Q40 folded a wizard's
+        hour of study into the night (the night already runs to dawn). It lays
+        `MEDITATED` for the "next 24 hours" the meditation feats ask (`while`, `bearer.
+        state`); the +1 itself is the luck pool the night refilled, so "once used ... not
+        again until after you meditate again after another 8 hours of rest" (feat loop
+        b4-other). Combat Meditation's full-round version is lane b4-maneuver's."""
+        if not self.has_state(MEDITATES):
+            return ""
+        self.apply_effect(ActiveEffect(
+            name="meditated", kind="buff", key="meditated", source="Meditation Master",
+            origin="feat:meditation-master", duration="rounds", rounds_left=14400,
+            tags=(MEDITATED,)))
+        return f"{self.name} meditates for an hour at dawn."
 
     def bleed_out(self, dice) -> dict | None:
         """One round of dying: try to stabilise, and lose a hit point only on a failure.
@@ -7251,7 +7824,8 @@ class Actor:
         # Injury and Death). No die is rolled, so not even a natural 20 saves them: the
         # wound has to be stopped first (a Heal check, a cure, the fire put out).
         continuous = self.taking_continuous_damage()
-        roll = None if continuous else dice.d20(self.ability_check_modifiers("con"),
+        roll = None if continuous else dice.d20(self.ability_check_modifiers(
+                                                    "con", {"against": "stabilize"}),
                                                 label=f"{self.name} stabilise",
                                                 visibility="hidden")
         if roll is not None and (roll.natural == 20 or roll.total >= dc):
@@ -7498,7 +8072,9 @@ class Actor:
             "purse": dict(self.purse),
             "pools": [{"id": p.id, "current": p.current, "max": p.maximum,
                        "ready": p.ready, "cooldown_left": p.cooldown_left}
-                      for p in self.pools.values()],
+                      # Feat loop b7-small: a pool nothing fills (a paladin's extra
+                      # channel uses without the feat) is not a line on the panel.
+                      for p in self.pools.values() if p.maximum or p.current],
             "ac": self.ac(),
             "speed": self.speed_feet,
             "conditions": [{"key": c.key, "name": c.name, "rounds_left": c.rounds_left}
@@ -8575,8 +9151,18 @@ def _scope_holds(scope, doc: dict, ctx: dict | None) -> bool:
                                                                    frozenset)) else [have])}
         wants = {_scope_word(w) for w in (raw if isinstance(raw, (list, tuple)) else [want])}
         if not haves & wants:
-            return False
+            # Martial Versatility / Mastery (feat loop b4): "with any weapon within the
+            # same weapon group" — `strike_feats.widen` lays the target's groups on.
+            if not (key == "weapon" and raw == "$target" and doc.get("target_groups")
+                    and _weapon_in_groups(have, doc["target_groups"])):
+                return False
     return True
+
+
+def _weapon_in_groups(key, groups) -> bool:
+    from . import weapons as weapons_mod
+
+    return bool(weapons_mod.groups_of(str(key or "")) & set(groups))
 
 
 def _scope_word(word) -> str:
@@ -8593,7 +9179,67 @@ def _is_of_kind(actor, field_name: str, value) -> bool:
     """Whether this creature is of the type (or subtype) named — any of a list (celestial
     bronze's "magical beast" or "monstrous humanoid") — by tag prefix (law 1)."""
     wanted = value if isinstance(value, (list, tuple)) else [value]
+    if field_name == "subtype" and any(_kind_leaf(v) in ("elf", "human") for v in wanted) \
+            and actor.has_state("race.half-elf"):
+        # Feat loop b6-rules. Elf Blood (CRB, half-elf): "Half-elves count as both elves
+        # and humans for any effect related to race"; Neither Elf nor Human (ARG) undoes it
+        # "for the purpose of harmful spells or effects based on your type, like a bane
+        # weapon or a ranger's favored enemy" — and this reader is asked of the creature a
+        # roll is made AGAINST, which is the harmful case.
+        return not actor.has_state(NEITHER_ELF_NOR_HUMAN)
     return any(actor.has_state(f"{field_name}.{_kind_leaf(v)}") for v in wanted)
+
+
+NEITHER_ELF_NOR_HUMAN = "harm.not-elf-or-human"   # Neither Elf nor Human's tag
+
+
+# What an ally's aura makes a creature immune to, by the aura's tag and radius (feat loop
+# b3-divine). Fearless Aura (UM): "Your aura of courage expands to a 20-foot-radius
+# emanation. Allies within the aura are immune to fear effects." Asked of the moment's
+# scene (`current_moment`): the sides of the fight say who is an ally, or out of one the
+# party; the board says how far, and with no board everyone here is within it (the class
+# abilities' rule, `Engine._class_ability_reach`). No moment, no aura.
+AURA_IMMUNITIES: tuple = (("aura.fearless", "class.aura-of-courage", 20, "fear"),)
+
+
+_AURA_ASKING: list = []
+
+
+def _aura_immunities(actor) -> list[str]:
+    scene = getattr(current_moment(), "scene", None)
+    if scene is None or _AURA_ASKING             or getattr(actor, "ref", None) not in getattr(scene, "actors", {}):
+        return []
+    # Re-entrancy: asking another creature's tags can ask immunities again (a worn walk,
+    # is_dead); an aura is never held by virtue of another aura.
+    _AURA_ASKING.append(1)
+    try:
+        return _aura_immunities_of(actor, scene)
+    finally:
+        _AURA_ASKING.pop()
+
+
+def _aura_immunities_of(actor, scene) -> list[str]:
+    from . import states
+
+    sides = getattr(scene, "sides", None) or {}
+    mine = next((set(refs) for refs in sides.values() if actor.ref in refs), None)
+    out: list[str] = []
+    for tag, needs, feet, against in AURA_IMMUNITIES:
+        for other in scene.actors.values():
+            if other is actor or other.is_dead or not other.has_state(tag) \
+                    or not other.has_state(needs):
+                continue
+            if mine is not None:
+                if other.ref not in mine:
+                    continue
+            elif not ((actor.is_pc or actor.has_state(states.TRAVELS_WITH_YOU))
+                      and (other.is_pc or other.has_state(states.TRAVELS_WITH_YOU))):
+                continue
+            gap = scene.distance_between(actor.ref, other.ref)
+            if gap is None or gap <= feet:
+                out.append(against)
+                break
+    return out
 
 
 def _effect_scope_holds(m: dict, ctx: dict | None) -> bool:
@@ -8846,6 +9492,27 @@ class Situation:
             if not any((feats_mod.document(raw) or {}).get("id") == want["feat"]
                        for raw in other.feats or ()):
                 continue
+            # Duck and Cover's "as long as your ally is wielding a shield" (feat loop b3).
+            if want.get("shield") and not (other.shield_stats() or {}).get("ac"):
+                continue
+            # Paired Opportunists' "creatures that you both threaten" (feat loop b4-moves):
+            # the ally threatens the foe's square too (`reactions.threatens`).
+            if want.get("threatens_foe"):
+                from . import reactions as _reactions
+
+                spot = self._placed(getattr(foe, "ref", None)) if foe is not None else None
+                if spot is None or not _reactions.threatens(self.scene, ref, spot,
+                                                            foe.size or "medium"):
+                    continue
+            # Shield Wall (APG, feat loop b4-other): "If your ally is wielding a buckler or
+            # a light shield ... +1. If your ally is wielding a heavy shield or a tower
+            # shield ... +2" — the ally's shield by its table's base AC (1, or 2 and more).
+            if want.get("shield") in ("light", "heavy"):
+                from .tables import SHIELDS
+
+                base = int((SHIELDS.get(str(other.shield or "none")) or {}).get("ac") or 0)
+                if (base >= 2) != (want["shield"] == "heavy"):
+                    continue
             if want.get("foe_larger"):
                 if foe is None:
                     continue
@@ -8857,6 +9524,31 @@ class Situation:
                 except ValueError:
                     continue
             return True
+        return False
+
+    def ally_threatened(self, want, foe=None) -> bool:
+        """Whether the foe of the roll threatens an ally of this creature who holds the
+        feat `want["feat"]` (feat loop b5-other: Ferocious Loyalty's "any foe that
+        currently threatens an ally who also has this feat"), anywhere on the board —
+        the foe's reach (`reactions.threatens`), not the bearer's. No board, no answer."""
+        from . import feats as feats_mod
+        from . import position as position_mod
+        from . import reactions as _reactions
+
+        if not isinstance(want, dict) or not want.get("feat") or foe is None:
+            return False
+        me = getattr(self.actor, "ref", None)
+        if self._placed(me) is None or self._placed(getattr(foe, "ref", None)) is None:
+            return False
+        for ref, other in (getattr(self.scene, "actors", {}) or {}).items():
+            if ref in (me, foe.ref) or other.is_down                     or not position_mod._same_side(self.scene, me, ref):
+                continue
+            spot = self._placed(ref)
+            if spot is None or not any((feats_mod.document(raw) or {}).get("id")
+                                       == want["feat"] for raw in other.feats or ()):
+                continue
+            if _reactions.threatens(self.scene, foe.ref, spot, other.size or "medium"):
+                return True
         return False
 
     def ally_state(self, want) -> bool:
@@ -8916,6 +9608,17 @@ class Situation:
             if threatens(ref):
                 return False
         return True
+
+
+def _contracted_at() -> dict:
+    """The round and clock an affliction is taken at, when there is a moment (b4)."""
+    m = _MOMENT.get()
+    scene = getattr(m, "scene", None)
+    if scene is None:
+        return {}
+    return {"contracted": {"round": int(getattr(scene, "round", 0) or 0),
+                           "clock": int(getattr(scene, "clock_minutes", 0) or 0),
+                           "fight": bool(getattr(scene, "in_encounter", False))}}
 
 
 def situation_of(actor) -> Situation | None:
@@ -8999,7 +9702,26 @@ def _when_holds(when, ctx: dict | None) -> bool:
                     if not any(defender.has_state(str(v or "")) for v in held):
                         return False
                     continue
+                if field_name == "casts":
+                    # Divine Denouncer's "any divine spellcaster" (feat loop b3): the
+                    # creature casts spells of that tradition (`armour.is_arcane` is the
+                    # one reader of which a caster's are).
+                    from . import armour as armour_mod, casting
+
+                    if not casting.is_caster(defender) or (
+                            "arcane" if armour_mod.is_arcane(defender) else "divine") != value:
+                        return False
+                    continue
+                if field_name == "rocky_ground":
+                    # Undermining Exploit's "opponents that are located in rocky, difficult
+                    # terrain" (feat loop b4-maneuver): a difficult square on stony ground.
+                    from . import maneuver_feats
+
+                    if maneuver_feats.on_rocky_ground(defender) is not bool(value):
+                        return False
+                    continue
                 if field_name == "aloft":
+
                     # Death from Below's "flying opponents" (feat loop b2): up in the air
                     # on the board of the moment (`aloft`); no board, no answer.
                     if aloft(defender) is not bool(value):
@@ -9021,12 +9743,36 @@ def _when_holds(when, ctx: dict | None) -> bool:
                     return False
             elif have != str(want):
                 return False
+        elif key == "higher_ground":
+            # Feat loop b4-moves: Death from Above's "from higher ground, or from above
+            # while flying" — the board's own higher-ground test (`position.higher_than`)
+            # between the bearer and the foe of the roll. No board, no answer.
+            sit = ctx.get("situation")
+            foe = ctx.get("target_actor")
+            from . import position as _position
+
+            if sit is None or foe is None or bool(want) is not _position.higher_than(
+                    sit.scene, sit.actor, foe):
+                return False
+        elif key == "ally_threatened":
+            # Feat loop b5-other: Ferocious Loyalty's foe threatening a feat-holding ally.
+            sit = ctx.get("situation")
+            if sit is None or not sit.ally_threatened(want, ctx.get("target_actor")):
+                return False
         elif key == "ally_state":
             # An ally in the fight holding the feat and the state (feat loop b2): Horde
             # Charge's "charging during the same round as an ally with this feat" asks the
             # ally's one-round charging stance. No moment, no answer.
             sit = ctx.get("situation")
             if sit is None or not sit.ally_state(want):
+                return False
+        elif key == "alone_within":
+            # Feat loop b4: Desperate Battler's "no ally is within 10 feet of you and you
+            # are not receiving benefits from the aid another action".
+            from . import strike_feats
+
+            sit = ctx.get("situation")
+            if sit is None or not strike_feats.alone(sit.actor, sit.scene, int(want or 0)):
                 return False
         elif key in ("ally_beside", "sole_threat"):
             # Board questions about the bearer and the foe of this roll (feat loop b1):
@@ -9053,6 +9799,19 @@ def _when_holds(when, ctx: dict | None) -> bool:
             if who is None and tags is None:
                 return False
             for field_name, value in want.items():
+                if field_name == "alignment":
+                    # Shieldwall Phalanx's "attacks of evil creatures" (feat loop b3): the
+                    # owner's ruling on the target's alignment above holds here too — no
+                    # alignment is tracked, so the clause holds against any attacker.
+                    continue
+                if field_name == "state":
+                    # Feat loop b4-moves: a state the attacker holds, by prefix — Wings of
+                    # the Androsphinx's "+2 to AC against charge attacks" asks the
+                    # charger's one-round stance. Only an attacker the roll knows.
+                    held = value if isinstance(value, list) else [value]
+                    if who is None or not any(who.has_state(str(v or "")) for v in held):
+                        return False
+                    continue
                 if field_name not in ("type", "subtype"):
                     return False
                 if who is not None:
@@ -10095,7 +10854,7 @@ def validate(actor: Actor) -> None:
         per_level = max(1, cls["skill_ranks"] + ability_modifier(actor.abilities.get("int", 10)))
         per_level += races_mod.budget(actor.race, "ranks")
         # And the favoured class bonus's ranks (CRB p.31), one a level taken as "skill".
-        allowed = per_level * actor.level + sum(1 for b in actor.favoured if b == "skill")
+        allowed = per_level * actor.level + sum(1 for b in actor.favoured if b in ("skill", "both"))
         spent = sum(actor.ranks.values())
         if spent > allowed:
             raise IllegalSheet(

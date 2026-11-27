@@ -144,6 +144,21 @@ def _roll(engine, actor, mods, label: str):
                            visibility="player" if actor.is_pc else "hidden")
 
 
+def _twice(engine, actor, roll, kind: str, against=()):
+    """Sure Grasp (UC, feat loop b4-other): "Roll twice while climbing or when making a
+    Reflex save to avoid falling, and take the higher result" (`luck.twice`). The second
+    die is the engine's, beside the first (the player's own when it is theirs)."""
+    from . import luck as luck_mod
+
+    doc = luck_mod.twice(actor, kind, against)
+    if doc is None:
+        return roll
+    again = engine.dice.d20(list(roll.modifiers), label=f"{roll.label} ({doc['name']}, "
+                            f"the second die)", visibility="player" if actor.is_pc
+                            else "hidden")
+    return again if again.total > roll.total else roll
+
+
 def _band_dc(intent, actor, default: int) -> tuple[int, str]:
     from . import dc as dc_mod
 
@@ -178,10 +193,20 @@ def fall(engine, actor, feet: int, *, deliberate: bool = False, may_fly: bool = 
     damage" — never "if you are falling due to a failed Fly check" (`may_fly`). Damage
     from a fall leaves the body prone. Whatever held it on the wall or the ledge ends."""
     from .intents import Intent
+    from . import feat_moves
 
+    # Feat loop b7-moves: the monk's slow fall, beside a wall (asked while still on it).
+    slowed = feat_moves.slow_fall_ft(actor) if feat_moves.beside_wall(engine, actor) else 0
     actor.remove_effects(match=lambda e: any(t.startswith((CLIMBING, BALANCING))
                                              for t in e.tags or ()))
     rolls, effects, said = [], [], []
+    if slowed and feet >= 10:
+        eased = max(0, int(feet) - slowed)
+        said.append(f"{actor.name} slows the fall against the wall (slow fall): it lands "
+                    f"as a fall of {eased} ft.")
+        effects.append({"ref": actor.ref, "kind": "slow_fall", "feet": int(feet),
+                        "as_feet": eased, "origin": "class:monk/slow-fall"})
+        feet = eased
     if may_fly and actor.movement_modes().get("fly") and feet >= 10:
         r = row("skill.fly.soft-landing")
         roll = _roll(engine, actor, _skill_mods(actor, "fly"), "Fly check (break the fall)")
@@ -191,8 +216,8 @@ def fall(engine, actor, feet: int, *, deliberate: bool = False, may_fly: bool = 
                 f"{actor.name} {why} and catches the air before the ground (Fly "
                 f"{roll.total} against DC {r['dc']}): no harm done."]
     if feet < 10:
-        return rolls, [{"ref": actor.ref, "kind": "fall", "feet": feet}], [
-            f"{actor.name} {why}, too short a drop to hurt."]
+        return rolls, effects + [{"ref": actor.ref, "kind": "fall", "feet": feet}], [
+            f"{actor.name} {why}, too short a drop to hurt."] + said
     out = engine._op_hazard(Intent(op="hazard", actor=actor.ref, because=why, params={
         "rule": "falling", "distance_ft": min(200, int(feet)), "to": actor.ref,
         **({"deliberate": True} if deliberate else {})}), {})
@@ -215,6 +240,18 @@ def _done(intent, roll, value, basis, margin, effects, bits, *, extra_rolls=()):
 
 
 # --- Acrobatics -------------------------------------------------------------------------------
+
+RUN_JUMP = "jump.running.run"           # Run's document tag (feat loop b5-spells)
+
+
+def _run_term(actor, running: bool):
+    """Run (CRB): "If you make a jump after a running start (see the Acrobatics skill
+    description), you gain a +4 bonus on your Acrobatics check"."""
+    from .dice import Modifier
+
+    return [Modifier(4, "Run (a running start)")] \
+        if running and actor.has_state(RUN_JUMP) else []
+
 
 def _jump_term(actor):
     """"+4 racial bonus on Acrobatics checks made to jump for every 10 feet of their speed
@@ -260,7 +297,8 @@ def jump(engine, intent, actor, mods, partial, *, high: bool = False):
     value = int(feet) * int(r["per_foot"]) * (1 if running else 2)
     basis = (f"{what} of {feet} ft: {r['per_foot']} x the distance"
              + ("" if running else ", doubled with no running start"))
-    roll = engine._roll_or_suspend(intent, actor, [*mods, *_jump_term(actor)],
+    roll = engine._roll_or_suspend(intent, actor, [*mods, *_jump_term(actor),
+                                                   *_run_term(actor, running)],
                                    label=f"Acrobatics check ({what})", dc=value,
                                    partial=partial)
     if scene.in_encounter:
@@ -285,8 +323,9 @@ def jump(engine, intent, actor, mods, partial, *, high: bool = False):
     extra, fx = [], [{"ref": actor.ref, "kind": "jump", "feet": feet, "made": False}]
     bits = [f"{actor.name} falls short of the {feet}-foot jump by {-margin}."]
     if margin >= -4:
-        save = _roll(engine, actor, actor.save_modifiers("ref"),
-                     "Reflex save (grab the far edge)")
+        save = _twice(engine, actor, _roll(engine, actor, actor.save_modifiers("ref"),
+                                           "Reflex save (grab the far edge)"),
+                      "save.ref", ("fall",))
         extra.append(save)
         if d20_succeeds(save, int(r["edge_dc"])):
             if drop:
@@ -387,7 +426,10 @@ def balance(engine, intent, actor, mods, partial):
 def _cling(actor, *, at: int, top, dc: int, edge: bool = False):
     from .activeeffect import ActiveEffect
 
-    sure = bool(actor.movement_modes().get("climb"))
+    from . import feat_moves
+
+    # Monkey Moves: "you retain your Dexterity bonus to AC while climbing" (feat loop b7).
+    sure = bool(actor.movement_modes().get("climb")) or feat_moves.monkey_moving(actor)
     actor.apply_effect(ActiveEffect(
         name="climbing", kind="situation", key="climbing", source=CLIMB_SOURCE,
         origin=CLIMB_SOURCE,
@@ -419,9 +461,15 @@ def climb(engine, intent, actor, mods, partial):
         spent = _no_action_left(engine, actor, "move", "climbing")
         if spent:
             return engine._refuse(intent, spent + " Nothing is rolled.", code="action_spent")
-    speed = int(actor.movement_modes().get("climb") or 0) or max(5, int(actor.speed_feet) // 4)
-    first = engine._roll_or_suspend(intent, actor, list(mods), label="Climb check",
-                                    dc=value, partial=partial)
+    # Feat loop b7-moves: Monkey Moves (UC) climbs "at half your speed" in Monkey Style.
+    from . import feat_moves
+
+    share = 2 if feat_moves.monkey_moving(actor) else 4
+    speed = int(actor.movement_modes().get("climb") or 0) or max(
+        5, int(actor.speed_feet) // share)
+    first = _twice(engine, actor, engine._roll_or_suspend(
+        intent, actor, list(mods), label="Climb check", dc=value, partial=partial),
+        "skill.climb")
     _spend_action(engine, actor, "move")
     rolls, roll, fx, bits = [], first, [], []
     while True:
@@ -442,7 +490,8 @@ def climb(engine, intent, actor, mods, partial):
                             f"{top} feet up, without their Dexterity to their defence "
                             f"while on the wall.")
                 break
-            roll = _roll(engine, actor, mods, "Climb check")
+            roll = _twice(engine, actor, _roll(engine, actor, mods, "Climb check"),
+                          "skill.climb")
             rolls.append(roll)
             continue
         if margin >= -4:
@@ -460,9 +509,9 @@ def climb(engine, intent, actor, mods, partial):
         catch_dc = value + int(row("skill.climb.catch")["adds"])
         # A feat's term on this roll alone (feat loop b2): Shield Snag's "+4 bonus ... on
         # Climb checks to catch yourself on a wall or slope when falling" with a shield.
-        caught = _roll(engine, actor, list(mods) + actor._feat_mods(
+        caught = _twice(engine, actor, _roll(engine, actor, list(mods) + actor._feat_mods(
             "skill_mod", "climb", {"skill_use": "catch"}, scoped=True),
-            "Climb check (catch yourself)")
+            "Climb check (catch yourself)"), "skill.climb")
         rolls.append(caught)
         if caught.total >= catch_dc:
             _cling(actor, at=at, top=top, dc=value)
@@ -1018,7 +1067,11 @@ def mounted_combat(engine, attacker, defender, atk, state) -> str:
                                             for e in rider.effects) else ""),
         source="feat:mounted-combat", origin="feat:mounted-combat", duration="rounds",
         rounds_left=1))
-    roll = _roll(engine, rider, _skill_mods(rider, "ride"), "Ride check (Mounted Combat)")
+    # Feat loop b4-maneuver: Mounted Shield's shield bonus on this Ride check too.
+    from . import maneuver_feats
+
+    roll = _roll(engine, rider, _skill_mods(rider, "ride") + maneuver_feats.shield_on_ride(rider),
+                 "Ride check (Mounted Combat)")
     state["rolls"].append(roll.as_dict())
     if roll.total > atk.total:
         return (f"{rider.name} turns {defender.name} from the blow (Mounted Combat: Ride "
@@ -1132,6 +1185,14 @@ def _treat(engine, intent, actor, mods, partial, *, key: str):
         spent = _no_action_left(engine, actor, "standard", "treating poison")
         if spent:
             return engine._refuse(intent, spent + " Nothing is rolled.", code="action_spent")
+    # Feat loop b4-maneuver: Siphon Poison draws a fresh injury poison out instead.
+    from . import maneuver_feats
+
+    if kind == "poison":
+        drawn = maneuver_feats.siphon_poison(engine, intent, actor, patient, aff, mods,
+                                             partial)
+        if drawn is not None:
+            return drawn
     held = (aff.payload or {}).get("affliction") or {}
     value = int(held.get("dc") or 10)
     save = str(held.get("save") or "fort")

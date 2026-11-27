@@ -122,6 +122,19 @@ def attack_mods(scene, actor, defender, weapon: dict | None = None) -> list[Modi
     mods: list[Modifier] = []
 
     with_whom = flanking_with(scene, actor, defender, weapon)
+    # Stance of the Xorn (Dwarves of Golarion): "Flanking creatures do not gain a +2 bonus
+    # to attack you (this does not prevent you from being sneak attacked ...). A condition
+    # that makes you lose your Dex bonus to AC also makes you lose the benefits of this
+    # feat." Shrewd Tactician (ISWG): "Opponents do not gain a +2 bonus on attack rolls for
+    # flanking you, although they can still sneak attack you"; Flanking Foil (UC): the one
+    # it struck "does not gain any flanking bonus on attack rolls while it is flanking
+    # you". The flank stands (sneak dice, an ally's teamwork feat); only the +2 goes.
+    from . import precision
+
+    if with_whom and ((defender.has_state(NO_FLANK_BONUS) and not defender.loses_dex_to_ac)
+                      or defender.has_state(NO_FLANK_BONUS_AGAINST)
+                      or precision.foiled(actor, defender)):
+        with_whom = ""
     if with_whom:
         mods.append(Modifier(FLANKING_BONUS, f"flanking with {with_whom}", "flanking"))
 
@@ -130,7 +143,24 @@ def attack_mods(scene, actor, defender, weapon: dict | None = None) -> list[Modi
     return mods
 
 
+def higher_than(scene, actor, defender) -> bool:
+    """Whether `actor` stands on higher ground than `defender` on this board — the test
+    `attack_mods` gives the +1 by (Table 8-5). Feat loop b4-moves: Death from Above asks
+    it as a `when`. False with no map or either unplaced."""
+    if getattr(scene, "grid", None) is None or actor is None or defender is None:
+        return False
+    here = scene.positions.get(actor.ref)
+    there = scene.positions.get(defender.ref)
+    if here is None or there is None:
+        return False
+    return _level(here) - _level(there) >= HIGHER_GROUND_SQUARES
+
+
 INTO_MELEE_PENALTY = -4
+# Stance of the Xorn's tag (content/feats/mechanics/b3-divine.json).
+NO_FLANK_BONUS = "defence.no-flank-bonus"
+# Shrewd Tactician's tag (feat loop b3): flankers get no +2 against its holder.
+NO_FLANK_BONUS_AGAINST = "flanking.no-bonus-against"
 # Precise Shot's tag (content/feats/mechanics/core.json): "You can shoot or throw ranged
 # weapons at an opponent engaged in melee without taking the standard -4 penalty".
 SHOOTS_INTO_MELEE = "shot.into-melee.unpenalised"
@@ -225,6 +255,10 @@ def flanking_allies(scene, actor, defender, weapon=None) -> list:
         if flanking(tuple(here[:2]), tuple(ally[:2]),
                     tuple(there[:2]), defender.size):
             out.append(other)
+    if not out:                                   # Gang Up, Overwhelm (feat loop b4)
+        from . import strike_feats
+
+        out = strike_feats.flank_by_feat(scene, actor, defender, _same_side)
     return out
 
 
@@ -381,6 +415,13 @@ def out_of_reach(scene, actor, defender, weapon_key: str | None,
         return None
     feet = scene.distance_between(actor.ref, defender.ref)
     if feet is None:
+        return None
+    # Feat loop b7-fixes: Cornugon Trip "can make trip attacks when throwing it" — a trip
+    # thrown with a weapon a feat makes thrown (`throws.<key>`, `Actor.weapon`) reaches
+    # that weapon's five range increments (CRB, Ranged Attacks).
+    if (manoeuvre == "trip" and thrown and weapon.get("range_ft") and weapon_key
+            and actor.has_state(f"throws.{str(weapon_key).strip().lower()}")
+            and feet <= 5 * int(weapon["range_ft"])):
         return None
     with_weapon = not manoeuvre or manoeuvre in MANEUVERS_WITH_THE_WEAPON
     reach, gap = reactions.reach_with(actor, weapon_key if with_weapon else None)

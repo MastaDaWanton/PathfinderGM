@@ -144,12 +144,28 @@
         "when": {
           "against": "heat"
         }
+      },
+      {
+        "type": "combat_mod",
+        "target": "con_check",
+        "amount": 4,
+        "bonus_type": "untyped",
+        "when": {
+          "against": "running"
+        }
+      },
+      {
+        "type": "skill_mod",
+        "target": "swim",
+        "amount": 4,
+        "bonus_type": "untyped",
+        "when": {
+          "against": "swim_exhaustion"
+        },
+        "note": "Swim checks made to resist nonlethal damage from exhaustion (the hourly check of a long swim)"
       }
     ],
     "not_yet": [
-      "Swim checks to resist nonlethal damage from exhaustion: the engine makes no hourly Swim check for a long swim",
-      "Constitution checks to continue running: running is not an action here",
-      "Constitution checks against a forced march: a journey walks eight hours a day and never marches past them",
       "Fortitude saves against suffocation: the only lack of air the engine models is water, and drowning is a Constitution check, which the breath clause covers",
       "sleeping in light or medium armour without becoming fatigued: the engine has no rule that fatigues anybody for sleeping in armour"
     ]
@@ -228,11 +244,9 @@
   },
   "blind-fight": {
     "tags": [
-      "miss_chance.reroll.melee"
-    ],
-    "not_yet": [
-      "an invisible attacker gets no advantage against you in melee (no +2, you keep your Dexterity bonus): nothing reads this clause, so whatever the attack path gives an unseen attacker it still gives against you",
-      "no speed penalty for moving while you cannot see: movement under darkness is not slowed here"
+      "miss_chance.reroll.melee",
+      "movement.blind.full-speed",
+      "defense.unseen.melee"
     ]
   },
   "spell-penetration": {
@@ -249,10 +263,8 @@
   },
   "diehard": {
     "tags": [
-      "dying.stabilises"
-    ],
-    "not_yet": [
-      "acting as if disabled while below 0 hit points (staggered, a standard action costing 1 hit point): the sheet offers no such choice, so a Diehard character below 0 is unconscious and stable"
+      "dying.stabilises",
+      "dying.fights-on"
     ]
   },
   "toughness": {
@@ -355,7 +367,9 @@
         "when": {
           "choice": "power_attack",
           "weapon": {
-            "category": "melee"
+            "category": "melee",
+            "touch": false,
+            "hp_damage": true
           }
         }
       },
@@ -376,7 +390,9 @@
         "when": {
           "choice": "power_attack",
           "weapon": {
-            "category": "melee"
+            "category": "melee",
+            "touch": false,
+            "hp_damage": true
           }
         }
       },
@@ -389,6 +405,8 @@
           "choice": "power_attack",
           "weapon": {
             "category": "melee",
+            "touch": false,
+            "hp_damage": true,
             "strength_share": 1.5
           }
         }
@@ -402,13 +420,12 @@
           "choice": "power_attack",
           "weapon": {
             "category": "melee",
+            "touch": false,
+            "hp_damage": true,
             "strength_share": 0.5
           }
         }
       }
-    ],
-    "not_yet": [
-      "touch attacks and effects that deal no hit-point damage are not excluded"
     ]
   },
   "combat-reflexes": {
@@ -459,9 +476,6 @@
   "improved-unarmed-strike": {
     "tags": [
       "lethality.either.unarmed"
-    ],
-    "not_yet": [
-      "counts as armed: no attack of opportunity for attacking unarmed, and threatens with unarmed strikes (rules/reactions.py has no unarmed-provokes rule to waive)"
     ]
   },
   "quick-draw": {
@@ -469,7 +483,6 @@
       "action.draw.free"
     ],
     "not_yet": [
-      "throws weapons at the full rate of attacks: a thrown weapon is one throw a turn (Engine._op_attack thrown_any)",
       "draws a hidden weapon as a move action: there is no hidden-weapon Sleight of Hand roll"
     ]
   },

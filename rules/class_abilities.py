@@ -60,7 +60,9 @@ The grammar, one ability:
 - `spends_pool`: n of the user's Blood Pools here, drawn back in; refused without them.
 - `roll`: `{"count": <formula>, "die": 6, "bonus": <formula>, "as": "heal"|"damage",
   "type": ..., "lethality": ...}` — rolled ONCE, as a fireball is, and shared.
-- `save`: `{"save": "will", "dc": <formula>, "success": "half"|"negates"}`.
+- `save`: `{"save": "will", "dc": <formula>, "success": "half"|"negates"}`; or `check`
+  (a skill) in place of `dc`: the user's check, rolled once, is the DC (Invoke Primal
+  Instinct's Bluff, feat loop b3).
 - `charge`: arms the user's next hit with a weapon in `weapons`: `{"weapons": [...],
   "save": {...}, "condition": ..., "rounds": ...}` (stunning fist).
 - `removes`: `{"choice": "mercy", "catalogue": {"<pick>": [<condition keys>]}}` — what the
@@ -71,6 +73,11 @@ The grammar, one ability:
   player types for it ("negative energy to harm" is harm the living; `option_for`), never
   laid over; `"kind": "form"` reads the animal
   catalogue; `"kind": "skill"` aims a skill modifier; `"kind": "condition"` picks a rung.
+- `addons` may name a `feat` (a feats.json id) in place of `choice`/`pick`, and carry
+  `raises` (`[{"kind", "target", "bonus_type", "amount"}]`: the stance's own matching term
+  raised, not a second bonus of its type) and `ends_when` (replacing `self.ends_when`):
+  Raging Vitality's "+2" on rage's morale Constitution and its rage that outlasts
+  unconsciousness (feat loop b3).
 - `addons`: `[{"choice": "rage power", "pick": ..., "modifiers": [...],
   "natural_weapons": [...], "tags": [...]}]` — what a chosen rage power adds to the
   stance it rides (a sense while raging is a tag: `sense.darkvision.60`).
@@ -207,6 +214,17 @@ def level_of(actor) -> int:
 
 # --- what was chosen ---------------------------------------------------------------------
 
+def addon_held(actor, add: dict) -> bool:
+    """Whether an `addons` entry rides this character's use: a class choice they picked
+    (`choice` + `pick`, a rage power) or a feat they hold (`feat`, a feats.json id —
+    Raging Vitality on rage, feat loop b3)."""
+    if add.get("feat"):
+        from . import feats as feats_mod
+
+        return str(add["feat"]) in feats_mod._held(actor)
+    return _norm(add.get("pick")) in chosen(actor, add.get("choice", ""))
+
+
 def chosen(actor, choice: str) -> list[str]:
     """What this character picked for a class choice — rage powers, mercies — lowercased.
 
@@ -294,6 +312,13 @@ def action_of(doc: dict, actor, on_self: bool = False) -> str:
     act = (doc.get("self_action") if on_self else None) or doc.get("action") or "standard"
     if isinstance(act, dict):
         act = rung_at(act, level_of(actor)) or "standard"
+    # Feat loop b7-scoped: a feat held that quickens the use — Archon Diversion's "spend a
+    # move action instead of a standard action", Archon Justice's swift (an addon's
+    # `action`); the quickest held wins.
+    quick = [str(a["action"]) for a in doc.get("addons") or ()
+             if a.get("feat") and a.get("action") in ACTIONS and addon_held(actor, a)]
+    if quick:
+        act = min([str(act)] + quick, key=lambda x: ACTIONS.index(x) if x in ACTIONS else 9)
     return str(act)
 
 
@@ -316,8 +341,17 @@ def modifiers(specs, actor) -> list[dict]:
             m["when"] = dict(spec["when"])
         if spec.get("first_hit"):
             m["first_hit"] = True
+        # Feat loop b7-scoped: "+2 against you" (Broken Wing Gambit), "against that
+        # opponent" (Archon Style): "$user" or "$aimed", made a ref by the executor
+        # (`Engine._class_effect_on`), then the `vs` scope every roll already asks.
+        if spec.get("vs") in VS_WORDS:
+            m["vs"] = str(spec["vs"])
         out.append(m)
     return out
+
+
+# Feat loop b7-scoped: who an effect's `vs` may name before the executor makes it a ref.
+VS_WORDS = ("$user", "$aimed")
 
 
 # Every field a document may carry, each with a reader (audit 2026-11-22: lay on hands'
@@ -334,11 +368,55 @@ DOC_KEYS = frozenset({
     "selective", "self", "self_action", "source", "target_requires",
     "target_requires_said", "tell", "tell_off", "text", "toggle", "undead",
     "undead_only", "charge_condition", "charge_rounds", "charge_rounds_dice", "feat",
-    "charge_push_ft", "gaze", "light"})
+    "charge_push_ft", "gaze", "light", "runs", "eases", "hands_free",
+    "target_requires_not", "marked_by", "before", "overlay",
+    "contest",
+    # Feat loop b3: an ally who must stand close holding a state (Sympathetic Rage).
+    "requires_ally",
+    # Feat loop b3: another document used another way (Quick Wild Shape).
+    "as", "level_down", "self_tags",
+    # Feat loop b4-maneuver: the score a choice names for a charge's ability damage
+    # (Bonebreaker, Neckbreaker; `maneuver_feats.charge_ability_damage`).
+    "charge_ability",
+    # Feat loop b7-fixes: a sunder check at the spells on the creature aimed at
+    # (Shatterspell, by Spell Sunder's rule; `dispel.sunder`).
+    "spell_sunder",
+    # Feat loop b7-scoped: the one foe a use is aimed at among allies it reaches
+    # (Archon Style), and the user's own last hit it answers (Broken Wing Gambit).
+    "aims_foe", "after_hit",
+    # Feat loop b7-scoped: only the favoured enemies of the aimed one's sort (Caustic Slur).
+    "favored_sort", "understood",
+    # Feat loop b7-scoped: the suit's weight class the user must wear (Extend the
+    # Bulwark's "wearing medium or heavy armor"; Engine._ability_refusal).
+    "armour",
+    # Feat loop b7-scoped: lifts what the user's own uses of an ability laid (Mantis Wisdom).
+    "lifts_mine"})
+
+
+def _ally_want_problems(at: str, want) -> list[str]:
+    """`requires_ally` / `self.ends_when.ally`: {"state", "within_ft", "far_feat",
+    "far_ft"} (`feat_events.ally_holds`)."""
+    # Feat loop b5-spells: `flanked` and `feat` — Improved Back to Back's "adjacent to an
+    # ally who is flanked and also has this feat"; either `state` or `flanked` is asked.
+    if not isinstance(want, dict) or not (str(want.get("state") or "").strip()
+                                          or want.get("flanked") is True) \
+            or set(want) - {"state", "within_ft", "far_feat", "far_ft", "flanked", "feat"}:
+        return [f"{at} is {{\"state\": \"buff.stance.rage\", \"within_ft\": 5}}, with an "
+                f"optional far_feat and far_ft (or flanked: true and a feat)."]
+    return []
 SELF_KEYS = frozenset({"ends_when", "forbids", "modifiers", "natural_weapons", "rounds",
-                       "strikes_as", "tags", "vs_target"})
+                       "strikes_as", "tags", "vs_target", "forgoes"})
 EFFECT_KEYS = frozenset({"condition", "modifiers", "on", "rounds", "skill_modifiers",
-                         "tags", "temp_hp", "vulnerable"})
+                         "tags", "temp_hp", "vulnerable", "resave", "commanded",
+                         # Feat loop b5-maneuver: rounds rolled, a hold a check ends, a
+                         # clinging fire (Engine._class_effect_on).
+                         "rounds_dice", "escape_dc", "burn",
+                         # Feat loop b7-scoped: an effect on another scoped to its attacks
+                         # on one creature (Engine._class_effect_on): formulas read off
+                         # the holder, terms a feat it holds adds, spent by the next
+                         # attack, provoking from the user's allies, ended with the fight.
+                         "numbers", "holder_feat", "spent_by", "provokes_from",
+                         "ends_with_fight"})
 
 AREA_SHAPES = ("cone", "line", "burst")
 _AREA_WORDS = re.compile(r"^\s*(\d+)\s*-?\s*(?:foot|feet|ft\.?)\s*-?\s*(?:radius\s+)?"
@@ -461,8 +539,32 @@ def _docs_for(actor) -> list[dict]:
     # rungs are laid over the document (claws grow at 7th).
     held = feat_ids(actor)
     for doc in (documents().get(FEAT_KIND) or {}).get("abilities") or ():
-        if str(doc.get("feat") or "") in held:
-            out.append({**doc, "class": FEAT_KIND})
+        if str(doc.get("feat") or "") not in held:
+            continue
+        if doc.get("as"):
+            # Another document of the character's, used another way (feat loop b3):
+            # Quick Wild Shape is wild shape at a move or swift action with a lower
+            # level's forms — the class's own document, so its stance, its pool and its
+            # toggle are the one wild shape, and nothing of it is written twice.
+            base = next((d for d in out if _norm(d.get("key")) == _norm(doc["as"])), None)
+            if base is not None:
+                used = {**base, **{k: doc[k] for k in (
+                    "name", "aliases", "action", "level_down", "text", "source", "feat",
+                    "cost", "tell") if k in doc}}
+                # `self_tags`: tags the use adds to the document's own effect (Planar
+                # Wild Shape's template), so they go when the one stance goes.
+                if doc.get("self_tags"):
+                    own = dict(base.get("self") or {})
+                    own["tags"] = list(own.get("tags") or ()) + list(doc["self_tags"])
+                    used["self"] = own
+                out.append(used)
+            continue
+        # Feat loop b6-rules: the class's own document of the same key stands in its place
+        # (the monk's Stunning Fist, monk level times a day, over the feat's level / 4).
+        if any(_norm(d.get("key")) == _norm(doc.get("key"))
+               for d in (documents().get(cid) or {}).get("abilities") or ()):
+            continue
+        out.append({**doc, "class": FEAT_KIND})
     from . import grantedpowers
 
     kinds = grantedpowers.kinds()
@@ -479,8 +581,30 @@ def _docs_for(actor) -> list[dict]:
                 # was offered "Claws" twice, the second with the demon's fire rider).
                 if row is not None and (not doc.get("entry")
                                         or _norm(doc["entry"]) == _norm(row["id"])):
-                    out.append({**grantedpowers.resolve(doc, level_of(actor), row["vars"]),
-                                "class": kind})
+                    # A heritage power reads its own level (Eldritch Heritage's
+                    # character level - 2), its rungs and formulas both.
+                    lvl = int(row.get("level") or level_of(actor))
+                    used = {**grantedpowers.shift_level(
+                        grantedpowers.resolve(doc, lvl, row["vars"]), lvl - level_of(actor)),
+                        "class": kind}
+                    if row.get("borrowed"):
+                        used = _borrowed_use(used, row["borrowed"])
+                    out.append(used)
+    return out
+
+
+def _borrowed_use(doc: dict, borrow: dict) -> dict:
+    """A power a sanguine elixir lends is used once (feat loop b4-crafting, UM Create
+    Sanguine Elixir: "activate the bloodline power ... as if it had access"): its uses and
+    upkeep are paid from a pool of one that is the elixir's own, not the sorcerer's."""
+    from . import sanguine
+
+    pid = sanguine.pool_id(borrow)
+    out = dict(doc, pool={"id": pid, "max": 1, "starts": "max", "refresh": "never"})
+    for field_ in ("cost", "drain"):
+        if isinstance(out.get(field_), dict):
+            out[field_] = {**out[field_], "pool": pid, "amount": 1}
+    out["cost"] = out.get("cost") or {"pool": pid, "amount": 1}
     return out
 
 
@@ -646,6 +770,7 @@ def uses_left(actor, doc: dict) -> tuple[int | None, int | None, str]:
     """
     from . import resources
 
+    doc = with_cost(actor, doc)
     cost = doc.get("cost") or {}
     pid = _norm(cost.get("pool"))
     if not pid:
@@ -685,12 +810,12 @@ def choices_of(actor, doc: dict) -> list[str]:
     spec = doc.get("choice") or {}
     kind = spec.get("kind")
     level = level_of(actor)
-    if kind == "mode":
+    if doc.get("runs"):
+        base = _runs_base(actor, doc)
+        return choices_of(actor, base) if base is not None else []
+    if kind in ("mode", "condition"):
         return [k for k, v in (spec.get("options") or {}).items()
-                if int((v or {}).get("level", 1) or 1) <= level]
-    if kind == "condition":
-        return [k for k, v in (spec.get("options") or {}).items()
-                if int((v or {}).get("level", 1) or 1) <= level]
+                if int((v or {}).get("level", 1) or 1) <= level and option_open(actor, v)]
     if kind == "skill":
         from .tables import SKILLS
 
@@ -710,7 +835,10 @@ def forms_for(actor, doc: dict) -> dict[str, dict]:
     from . import animal_companion
 
     spec = doc.get("choice") or {}
-    sizes = rung_at(spec.get("sizes") or {}, level_of(actor)) or []
+    # `level_down` (feat loop b3): Quick Wild Shape's "limited to forms available to a
+    # druid two levels lower when changing form as a move action, or four levels lower".
+    sizes = rung_at(spec.get("sizes") or {},
+                    level_of(actor) - int(doc.get("level_down", 0) or 0)) or []
     allowed = {_norm(s) for s in sizes}
     return {k: v for k, v in animal_companion.animals().items()
             if _norm(v.get("size")) in allowed}
@@ -739,19 +867,92 @@ def usable(actor) -> list[dict]:
                                                 in ("self", "allies") else "foe")),
                  "origin": origin_of(doc)}
         if pid:
-            cost = int((doc.get("cost") or {}).get("amount", 1) or 1)
+            cost = int((with_cost(actor, doc).get("cost") or {}).get("amount", 1) or 1)
             entry.update({"uses": left, "max": most, "pool": pid, "cost": cost})
         if toggle_key(doc):
             entry["toggle"] = True
             entry["active"] = bool(held is not None and held.origin == origin_of(doc))
         picks = choices_of(actor, doc)
-        kind = (doc.get("choice") or {}).get("kind")
+        kind = (((_runs_base(actor, doc) or {}) if doc.get("runs") else doc)
+                .get("choice") or {}).get("kind")
         if kind:
             entry["choice_kind"] = str(kind)
         if picks and kind != "skill":
             entry["choices"] = picks
         out.append(entry)
     return out
+
+
+# --- what a feat opens on a class ability (feat loop b3-divine, 2026-11-26) ---------------
+#
+# Channel Smite, Turn Undead, Command Undead and Life Lure each "use one of your uses of
+# channel energy"; a cleric's use is one of her channel energy pool and a paladin's is two
+# of her lay on hands (CRB p.62). A feat's document says so once — `cost.uses_of` names the
+# ability whose use it spends, read off whichever document of the user's answers to the
+# name — rather than one copy per class that could drift. `runs` (Quick Channel: "channel
+# energy as a move action by spending 2 daily uses") is that ability itself, its choice
+# and all, with this document's action and price. An option's `requires` is the feat that
+# opens it (Elemental Channel's subtype, Word of Healing's range), asked with has_state.
+
+
+def option_open(actor, option) -> bool:
+    """Whether a mode the document prints is open to this character: every `requires`
+    tag query held (a feat document's tag, a class grant's)."""
+    return all(actor.has_state(str(q)) for q in (option or {}).get("requires") or ())
+
+
+def _runs_base(actor, doc: dict) -> dict | None:
+    want = doc.get("runs") or (doc.get("cost") or {}).get("uses_of")
+    if not want:
+        return None
+    base, _ = find(actor, str(want))
+    return base
+
+
+def with_cost(actor, doc: dict) -> dict:
+    """The document with `cost.uses_of` worked out to the pool and amount the named
+    ability spends, times this cost's `amount` — unchanged when it has none. The named
+    ability's own pool is defined on the way (channel energy's 3 + Cha)."""
+    cost = doc.get("cost") or {}
+    if not cost.get("uses_of"):
+        return doc
+    base = _runs_base(actor, {"runs": cost["uses_of"]})
+    if base is None:
+        return {**doc, "cost": {}, "uses_of_missing": str(cost["uses_of"])}
+    ensure_pool(actor, base)
+    bc = base.get("cost") or {}
+    times = int(cost.get("amount", 1) or 1)
+    return {**doc, "cost": {"pool": bc.get("pool"),
+                            "amount": int(bc.get("amount", 1) or 1) * times}}
+
+
+def resolved(actor, doc: dict, choice: str) -> tuple[dict, str]:
+    """`with_choice` and `with_cost` together, the way the executor reads a use. A
+    document that `runs` another is that other's document with the choice laid on it,
+    under this one's name, origin, action, price and tell."""
+    if doc.get("runs"):
+        base = _runs_base(actor, doc)
+        if base is None:
+            return doc, (f"{doc.get('name')} runs {doc['runs']}, which "
+                         f"{getattr(actor, 'name', 'they')} does not have.")
+        laid, wrong = with_choice(actor, base, choice)
+        if wrong:
+            return doc, wrong.replace(str(base.get("name")), str(doc.get("name")))
+        own = {k: doc[k] for k in ("key", "name", "class", "feat", "action", "cost",
+                                   "tell", "source", "text", "not_yet") if k in doc}
+        # `overlay`: what this way of using it changes (Word of Healing's range, half
+        # the healing, the voice and the free hand it needs).
+        out = {**laid, **(doc.get("overlay") or {}), **own, "picked": laid.get("picked")}
+        out.pop("self_action", None)
+        return with_cost(actor, out), ""
+    laid, wrong = with_choice(actor, doc, choice)
+    if wrong:
+        return laid, wrong
+    out = with_cost(actor, laid)
+    if out.get("uses_of_missing"):
+        return out, (f"{doc.get('name')} spends a use of {out['uses_of_missing']}, which "
+                     f"{getattr(actor, 'name', 'they')} does not have.")
+    return out, ""
 
 
 # --- the document, with the choice laid over it -----------------------------------------
@@ -810,7 +1011,8 @@ def with_choice(actor, doc: dict, choice: str) -> tuple[dict, str]:
                      + ", ".join(f"{name} ({o})" for o in options) + ".")
     # `aliases` are the words that NAME the option, not part of what it does: laid over
     # the document they would replace the ability's own aliases.
-    overlay = {k: v for k, v in (table[pick] or {}).items() if k not in ("level", "aliases")}
+    overlay = {k: v for k, v in (table[pick] or {}).items()
+               if k not in ("level", "aliases", "requires")}
     out = {**doc, **overlay}
     # The energy a cleric channels is a choice of hers (the app has no alignment to read
     # it off): negative swaps who the burst heals and who it harms, as the book's
@@ -850,10 +1052,18 @@ def validate_documents(docs: dict | None = None) -> list[str]:
         elif cid == FEAT_KIND:
             from . import feats as feats_mod
 
+            # A feat may spend a class's pool (Raging Brutality's rounds of rage, feat
+            # loop b3): the holder has the pool only if a class gave it, and the cost's
+            # refusal says so at use.
+            class_pools = {_norm(p.get("id")) for c in classes_mod.all_classes().values()
+                           for p in c.get("pools") or ()}
             for d in file.get("abilities") or ():
                 if str(d.get("feat") or "") not in feats_mod.all_feats():
                     problems.append(f"feat: {d.get('name')!r} names no feat — `feat` is "
                                     f"the feats.json id that grants it ({d.get('feat')!r}).")
+            # A feat spends a class's own pool (Bewildering Koan's ki): any class's.
+            class_pools = {_norm(p.get("id")) for c in classes_mod.all_classes().values()
+                           for p in c.get("pools") or ()}
         else:
             cls = classes_mod.all_classes().get(cid)
             if not cls:
@@ -1005,11 +1215,15 @@ def _shape_problems(at: str, doc: dict) -> list[str]:
     tag_list("lifts", doc.get("lifts"))
     hd = doc.get("hit_dice")
     if hd is not None:
-        if not isinstance(hd, dict) or hd.get("max") in (None, ""):
+        if not isinstance(hd, dict) or (hd.get("max") in (None, "")
+                                        and hd.get("total") in (None, "")):
             out.append(f"{at}: hit_dice is {{\"max\": \"level\"}}, with `over` the overlay "
-                       f"for a creature above it (none: it is unaffected).")
+                       f"for a creature above it (none: it is unaffected), or "
+                       f"{{\"total\": \"level\"}} for a cap on all held at once.")
         else:
-            formula_ok("hit_dice.max", hd["max"])
+            for k in ("max", "total"):
+                if hd.get(k) not in (None, ""):
+                    formula_ok(f"hit_dice.{k}", hd[k])
             if hd.get("over") is not None and not isinstance(hd["over"], dict):
                 out.append(f"{at}: hit_dice.over is an object laid over the document.")
     roll = doc.get("roll") or {}
@@ -1036,9 +1250,22 @@ def _shape_problems(at: str, doc: dict) -> list[str]:
         out.append(f"{at}: charge.spent_on is \"swing\" (a miss ruins it) or \"hit\".")
     if charge.get("category") not in (None, "melee", "ranged"):
         out.append(f"{at}: charge.category is \"melee\" or \"ranged\".")
-    if charge and not charge.get("save") and not charge.get("modifiers"):
-        out.append(f"{at}: a charge carries a `save` (and its condition) or `modifiers`; "
-                   f"with neither it arms nothing.")
+    if charge and not charge.get("save") and not charge.get("modifiers") \
+            and not charge.get("dice") and not charge.get("roll_twice"):
+        out.append(f"{at}: a charge carries a `save` (and its condition), `modifiers` or "
+                   f"`dice`; with none it arms nothing.")
+    if charge.get("dice") is not None:
+        d = charge["dice"]
+        if not isinstance(d, dict) or not str(d.get("type") or "").strip():
+            out.append(f"{at}: charge.dice is {{\"count\": <formula>, \"die\": 6, "
+                       f"\"type\": \"positive\"}}.")
+        else:
+            formula_ok("charge.dice.count", d.get("count", 1))
+    pays = charge.get("pays")
+    if pays is not None and (not isinstance(pays, dict) or not pays.get("pool")
+                             or not (pays.get("amount", 1) == "all"
+                                     or isinstance(pays.get("amount", 1), int))):
+        out.append(f"{at}: charge.pays is {{\"pool\": <id>, \"amount\": 1 | \"all\"}}.")
     for m in charge.get("modifiers") or ():
         if str(m.get("type") or "combat_mod") not in _KINDS:
             out.append(f"{at}: charge modifier type {m.get('type')!r} is not one of "
@@ -1046,11 +1273,17 @@ def _shape_problems(at: str, doc: dict) -> list[str]:
     mine = doc.get("self") or {}
     ends = mine.get("ends_when")
     if ends is not None:
-        if not isinstance(ends, dict) or not ends or set(ends) - {"holder", "target"}:
-            out.append(f"{at}: self.ends_when is {{\"holder\": [...], \"target\": [...]}}.")
+        if not isinstance(ends, dict) or not ends or set(ends) - {"holder", "target", "ally"}:
+            out.append(f"{at}: self.ends_when is {{\"holder\": [...], \"target\": [...], "
+                       f"\"ally\": {{\"state\": ..., \"within_ft\": 5}}}}.")
         else:
             for k, v in ends.items():
-                tag_list(f"self.ends_when.{k}", v)
+                if k == "ally":
+                    out.extend(_ally_want_problems(f"{at}: self.ends_when.ally", v))
+                else:
+                    tag_list(f"self.ends_when.{k}", v)
+    if doc.get("requires_ally") is not None:
+        out.extend(_ally_want_problems(f"{at}: requires_ally", doc["requires_ally"]))
     forbids = mine.get("forbids")
     if forbids is not None:
         skills = (forbids or {}).get("skills") if isinstance(forbids, dict) else None

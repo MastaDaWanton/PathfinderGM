@@ -57,7 +57,12 @@ DISENGAGING_FEINT = "skill.bluff.feint.disengaging"
 # The check params that send a check to its use's own door (`Engine._op_check`), each
 # written by the act table from the reader's closed answers (gm/acts_to_ops.py).
 OWN_DOORS = {("bluff", "feint"): "feint", ("acrobatics", "tumble"): "tumble",
-             ("heal", "care"): "long_term_care", ("intimidate", "display"): "dazzling_display"}
+             ("heal", "care"): "long_term_care", ("intimidate", "display"): "dazzling_display",
+             # Feat loop b6-rules: Antagonize, by either skill (rules/antagonize.py).
+             ("diplomacy", "antagonize"): "antagonize",
+             ("intimidate", "antagonize"): "antagonize",
+             # Feat loop b6-rules: Well-Prepared (rules/well_prepared.py).
+             ("sleight of hand", "well_prepared"): "well_prepared"}
 CHECK_FLAGS = frozenset(flag for _skill, flag in OWN_DOORS)
 
 
@@ -251,6 +256,11 @@ def feint(engine, intent, actor, mods, partial):
                                       f"away (Disengaging Feint). Nothing is rolled.")
     if disengage:
         action = "standard"
+    # Feat loop b4-maneuver: a feint Feinting Flurry or Wave Strike made (rules/
+    # maneuver_feats.py) is paid with the flurry's first swing, or the swift action.
+    from . import maneuver_feats
+
+    action = maneuver_feats.feint_action(intent, action)
     spent = _no_action_left(engine, actor, action, "a feint")
     if spent:
         return engine._refuse(intent, spent + " Nothing is rolled.", code="action_spent")
@@ -264,7 +274,8 @@ def feint(engine, intent, actor, mods, partial):
     try:
         trained = target.printed_skill("sense motive") is not None \
             or bool((target.ranks or {}).get("sense motive"))
-        sense = _total(target.skill_modifiers("sense motive")) if trained else 0
+        sense = _total(target.skill_modifiers("sense motive", ctx={"against": "feint"})) \
+            if trained else 0
     except Exception:  # noqa: BLE001 — a sheet with no Sense Motive reads as untrained
         sense = 0
     value = dc(FEINT, target, sense_motive=sense)
@@ -290,23 +301,30 @@ def feint(engine, intent, actor, mods, partial):
             name=f"slipping away from {target.name}", kind="situation",
             key=f"tumble-{target.ref}", source=TUMBLE_SOURCE, origin="rule:feat-disengaging-feint",
             duration="rounds", rounds_left=1, tags=(f"{UNPROVOKING}.{target.ref}",)))
+        # Feat loop b4-maneuver: Disengaging Shot's one blow before stepping away.
+        shot = maneuver_feats.disengaging_shot(engine, actor, target)
         return _outcome(intent, rolls=[roll], dc_value=value, basis=basis,
                         verdict="success", margin=margin,
                         effects=[{"ref": actor.ref, "kind": "tumble", "past": target.ref,
-                                  "origin": "rule:feat-disengaging-feint"}],
+                                  "origin": "rule:feat-disengaging-feint"}] + shot,
                         tell=f"{actor.name} feints at {target.name} and makes the bluff "
                              f"check{dc_mod.by(margin)}: {target.name} lunges at the "
                              f"opening, and {actor.name} can step away without a swing "
-                             f"from them.")
+                             f"from them." + (" First, one blow at the opening "
+                                              "(Disengaging Shot)." if shot else ""))
     target.apply_effect(ActiveEffect(
         name=f"feinted by {actor.name}", kind="situation", key=f"feinted-by-{actor.ref}",
         source=FEINT_SOURCE, origin="rule:feint", duration="rounds",
         # shortcut: the round ticker runs at the top of the round, so 2 lasts through the
         # feinter's next turn and a little past it; a per-turn clock would end it exactly.
-        rounds_left=int(out["rounds"]), tags=(f"{FEINTED}.{actor.ref}",),
+        rounds_left=1 if maneuver_feats.whole_turn(intent, actor) else int(out["rounds"]),
+        tags=(f"{FEINTED}.{actor.ref}",),
         payload={"by": actor.ref,
                  **({"until_hit": True} if actor.has_state(RAGE_STANCE)
-                    and actor.has_state(unforbidden_tag("bluff", "feint")) else {})}))
+                    and actor.has_state(unforbidden_tag("bluff", "feint")) else {}),
+                 # Feat loop b4-maneuver: Improved Feinting Flurry's whole turn.
+                 **({"whole_turn": True} if maneuver_feats.whole_turn(intent, actor)
+                    else {})}))
     effects = [{"ref": target.ref, "kind": "condition", "condition": "feinted",
                 "by": actor.ref, "origin": "rule:feint"}]
     said = (f"{actor.name} feints at {target.name}{cost} and makes the bluff "
@@ -329,6 +347,10 @@ def feint(engine, intent, actor, mods, partial):
     if partners:
         said += (f" Feint Partner: {_and(p.name for p in partners)}'s next blow at "
                  f"{target.name} finds the same opening.")
+    # Feat loop b5-maneuver: Team Pickpocketing's lift while the feint holds them.
+    lifted, lift_said, lift_rolls = maneuver_feats.team_pickpocket(engine, actor, target)
+    effects += lifted
+    said += "".join(f" {t}" for t in lift_said)
     if actor.has_state(out["greater_tag"]):
         target.apply_effect(ActiveEffect(
             name=f"off guard from {actor.name}'s feint", kind="situation",
@@ -339,8 +361,8 @@ def feint(engine, intent, actor, mods, partial):
                         "by": actor.ref, "origin": "rule:greater-feint"})
         said += (f" Greater Feint: until {actor.name}'s next turn {target.name} keeps no "
                  f"Dexterity against anybody.")
-    return _outcome(intent, rolls=[roll], dc_value=value, basis=basis, verdict="success",
-                    margin=margin, effects=effects, tell=said)
+    return _outcome(intent, rolls=[roll] + lift_rolls, dc_value=value, basis=basis,
+                    verdict="success", margin=margin, effects=effects, tell=said)
 
 
 # Feint Partner's tag (content/feats/mechanics/batch1-maneuvers.json), a teamwork feat:
@@ -385,7 +407,8 @@ def spend_feint(defender, attacker, landed: bool = False) -> None:
     Golarion): its effect carries `until_hit`, and only a blow that landed spends it."""
     tag = f"{FEINTED}.{attacker.ref}"
     defender.remove_effects(match=lambda e: tag in (e.tags or ()) and (
-        landed or not (e.payload or {}).get("until_hit")))
+        landed or not (e.payload or {}).get("until_hit"))
+        and not (e.payload or {}).get("whole_turn"))       # feat loop b4-maneuver
 
 
 # A skill use let through an effect's ban on its skill (`Engine._forbidden_skill`):
@@ -735,6 +758,20 @@ def _motivate(engine, actor, total: int, side, range_ft: int):
     return said, effects
 
 
+def antagonize(engine, intent, actor, mods, partial):
+    """Antagonize (UM), its own module's door (rules/antagonize.py; feat loop b6-rules)."""
+    from . import antagonize as antagonize_mod
+
+    return antagonize_mod.door(engine, intent, actor, mods, partial)
+
+
+def well_prepared(engine, intent, actor, mods, partial):
+    """Well-Prepared (APG), its own module's door (rules/well_prepared.py; b6-rules)."""
+    from . import well_prepared as well_prepared_mod
+
+    return well_prepared_mod.door(engine, intent, actor, mods, partial)
+
+
 def dazzling_display(engine, intent, actor, mods, partial):
     """Dazzling Display (CRB): a full-round action wielding the Weapon Focus weapon; one
     Intimidate check demoralizes every foe within 30 feet who can see it, each against
@@ -851,6 +888,7 @@ def asks_the_world(intent) -> bool:
 # --- Sense Motive -----------------------------------------------------------------------------
 
 _DOMINATING = frozenset({"dominate-person", "dominate-monster", "dominate-animal"})
+SMELL_FEAR = "skill.sense-motive.by-perception.fear"     # feat loop b7-small, its doc's tag
 
 
 def _enchanted_by(target):
@@ -908,8 +946,16 @@ def sense_motive(engine, intent, actor, mods, partial):
     spell, dominated = _enchanted_by(target)
     hiding = schemes_mod.keeps_secret(engine.scene, target.ref)
     hunch = dc(HUNCH, target)
+    # Smell Fear (APG): "use Perception in place of Sense Motive" against a subject that is
+    # shaken, frightened or panicked or hides its fear — the fear's tag, which a hidden
+    # fear carries too; the better of the two is read (feat loop b7-small).
+    read_with = "Sense Motive"
+    if actor.has_state(SMELL_FEAR) and target.has_state("state.fear"):
+        nose = actor.skill_modifiers("perception", ctx={"target_actor": target})
+        if sum(m.value for m in nose) > sum(m.value for m in mods):
+            mods, read_with = nose, "Perception"
     roll = engine._roll_or_suspend(intent, actor, list(mods),
-                                   label=f"Sense Motive check (reading {target.name})",
+                                   label=f"{read_with} check (reading {target.name})",
                                    dc=hunch, partial=partial, dc_shown=False)
     actor.apply_effect(ActiveEffect(
         name=f"read {target.name}", kind="knowledge", key=f"sensed-{target.ref}",
@@ -1262,6 +1308,33 @@ def _same_side(scene, a, b) -> bool:
     return any(a.ref in refs and b.ref in refs for refs in (scene.sides or {}).values())
 
 
+SECRET_SIGNS = "casting.secret-signs"       # Secret Signs' tag (feat loop b5-spells)
+
+
+def _secret_signs(engine, out, caster, spell, watcher):
+    """Secret Signs (ISWG): "If you cast a spell that has only somatic components, an
+    observer must make a Perception check opposed by your Sleight of Hand check to notice
+    your spellcasting. Spellcraft checks made to identify any spell you cast that has
+    somatic components take a -2 penalty." The terms on the watcher's Spellcraft, or None
+    when the watcher never noticed the casting at all."""
+    from .dice import Modifier
+
+    comps = {str(c).strip().upper() for c in getattr(spell, "components", None) or ()}
+    if "S" not in comps or not caster.has_state(SECRET_SIGNS):
+        return []
+    if comps & {"V", "M", "F", "DF"} == set():
+        hand = engine.dice.d20(list(caster.skill_modifiers("sleight of hand", opposed=True)),
+                               label=f"{caster.name}'s Sleight of Hand (hiding the casting)",
+                               visibility="hidden")
+        eye = engine.dice.d20(list(watcher.skill_modifiers("perception", opposed=True)),
+                              label=f"{watcher.name}'s Perception (noticing the casting)",
+                              visibility="hidden")
+        out.rolls.extend([hand, eye])
+        if eye.total < hand.total:
+            return None
+    return [Modifier(-2, "Secret Signs (the caster's)")]
+
+
 def identify_casting(engine, out, caster, spell, level) -> dict | None:
     """Spellcraft to identify a spell as it is being cast (CRB: DC 15 + spell level, no
     action, no retry, "you must clearly see the spell as it is being cast"): each player
@@ -1285,7 +1358,18 @@ def identify_casting(engine, out, caster, spell, level) -> dict | None:
     for pc in watchers:
         if not int((pc.ranks or {}).get("spellcraft", 0) or 0):
             continue                     # trained only
-        roll = engine.dice.d20(list(pc.skill_modifiers("spellcraft")),
+        # The use, and whether the watcher knows the spell (feat loop b3: Spell Bluff's
+        # "+2 bonus on your Spellcraft checks to identify ... a spell you know").
+        from . import casting
+
+        ctx = {"skill_use": "identify-casting", "spell_known": casting.knows(pc, spell)}
+        # Secret Signs (ISWG, feat loop b5-spells), the caster's: a spell of somatic
+        # components only is noticed on Perception against the caster's Sleight of Hand,
+        # and identifying any with a somatic component takes −2.
+        hidden = _secret_signs(engine, out, caster, spell, pc)
+        if hidden is None:
+            continue
+        roll = engine.dice.d20(list(pc.skill_modifiers("spellcraft", ctx=ctx)) + hidden,
                                label=f"{pc.name}'s Spellcraft (identify the casting)",
                                visibility="hidden")
         out.rolls.append(roll)
@@ -1294,13 +1378,44 @@ def identify_casting(engine, out, caster, spell, level) -> dict | None:
     if knew:
         out.tell = (f"{out.tell} {' and '.join(knew)} knows the casting at once: "
                     f"{spell.name}.").strip()
+        _arcane_vendetta(engine, out, caster, spell, [p for p in watchers if p.name in knew])
     else:
         out.tell = out.tell.replace(spell.name, "a spell", 1).replace(spell.name, "the spell")
     return {"kind": "identified", "spell": spell.id, "by": list(knew), "dc": need,
             "origin": "rule:spellcraft-identify"}
 
 
+# Arcane Vendetta (Inner Sea World Guide p.284, aonprd 2026-11-26): "+2 damage with weapon
+# attacks made against any target you have witnessed casting an arcane spell (not using a
+# spell-like ability) in the last 5 rounds. You must have successfully identified the spell
+# with a Spellcraft check". The witnessing is this door; the mark it leaves is a tagged
+# effect on the caster for 5 rounds, and the +2 is the feat document's damage term asking
+# the target for it (b3-arcane.json). Arcane is the caster's casting tradition
+# (`Engine._spell_source_words`): a creature with no casting class casts spell-likes.
+VENDETTA = "mark.arcane-vendetta"
+
+
+def _arcane_vendetta(engine, out, caster, spell, knowers) -> None:
+    from .activeeffect import ActiveEffect
+
+    if "arcane_spell" not in engine._spell_source_words(caster, spell):
+        return
+    sworn = [p for p in knowers if p.has_state("witness.arcane-vendetta")]
+
+    if not sworn:
+        return
+    caster.apply_effect(ActiveEffect(name="Arcane Vendetta", kind="effect",
+                                     source="Arcane Vendetta", origin="feat:arcane-vendetta",
+                                     duration="rounds", rounds_left=5, tags=(VENDETTA,)))
+    out.tell = (f"{out.tell} {' and '.join(p.name for p in sworn)} marks {caster.name} "
+                f"for Arcane Vendetta: weapon blows at them deal 2 more for 5 rounds.")
+    out.effects += [{"kind": "mark", "ref": caster.ref, "tag": VENDETTA, "rounds": 5,
+                     "origin": "feat:arcane-vendetta"}]
+
+
+
 # --- Perform ----------------------------------------------------------------------------------
+
 
 def perform_for_coin(engine, intent, actor, mods, partial):
     """Perform to earn money (CRB, Perform): the book's table, DC 10 a routine performance

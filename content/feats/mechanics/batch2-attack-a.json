@@ -57,10 +57,20 @@
           }
         },
         "note": "an attack of opportunity against a flying opponent"
+      },
+      {
+        "type": "combat_mod",
+        "target": "attack",
+        "amount": 2,
+        "bonus_type": "circumstance",
+        "when": {
+          "choice": "braced",
+          "target": {
+            "aloft": true
+          }
+        },
+        "note": "a weapon set against a flying opponent's charge (a readied attack, rules/readied.py)"
       }
-    ],
-    "not_yet": [
-      "'when you have set a weapon against a charge': no readied action sets a weapon against a charge yet (the charge lane's machinery)"
     ]
   },
   "snap-shot": {
@@ -468,9 +478,7 @@
     "tags": [
       "critical.ranged.impact"
     ],
-    "not_yet": [
-      "the bull rush in place of the trip ('push your opponent back as if from the bull rush combat maneuver ... you cannot move with the target'): the engine always takes the trip"
-    ]
+    "choice": "impact_bull_rush"
   },
   "improved-feint-partner": {
     "tags": [
@@ -485,15 +493,14 @@
   "whip-mastery": {
     "tags": [
       "lethality.either.whip",
-      "weapon.whip.through-armour"
+      "weapon.whip.through-armour",
+      "attack.unprovoking.whip"
     ]
   },
   "slaying-sprint": {
     "tags": [
-      "coup_de_grace.unprovoking"
-    ],
-    "not_yet": [
-      "'move up to half your speed instead of taking a 5-foot step when taking a full-round action to perform a coup de grace': the coup still spends the move (Scene.move_spent), so no move follows it"
+      "coup_de_grace.unprovoking",
+      "movement.split.coup"
     ]
   },
   "surprising-combatant": {
@@ -506,19 +513,24 @@
       "skill.perception.take-20.move"
     ]
   },
-  "arcane-armor-mastery": {
-    "not_yet": [
-      "a swift action to cut the round's arcane spell failure by 20% in place of Arcane Armor Training's 10%: Arcane Armor Training itself is lane b2-attack-b's, and the swift-action budget lane b2-actions'"
-    ]
-  },
+  "arcane-armor-mastery": {},
   "nimble-moves": {
-    "not_yet": [
-      "5 feet of difficult terrain a round moved as normal terrain, and a 5-foot step into difficult terrain: nothing lifts difficult terrain's double cost for the first 5 feet a round (the move op prices it, rules/grid.py)"
+    "tags": [
+      "move.step.difficult"
+    ],
+    "modifiers": [
+      {
+        "type": "combat_mod",
+        "target": "difficult_ft",
+        "amount": 5,
+        "bonus_type": "untyped",
+        "note": "CRB: 'Whenever you move, you may move through 5 feet of difficult terrain each round as if it were normal terrain. The effects of this feat allow you to take a 5-foot step into difficult terrain.' Per round (feat_moves._spend_easy; stacks with Acrobatic Steps for 20, feat loop b5-other), and the step (rules/stepping.py, feat loop b5-core)"
+      }
     ]
   },
   "ride-by-attack": {
-    "not_yet": [
-      "moving after a mounted charge in the same line, and no attack of opportunity from the foe charged: the charge is lane b2-actions' machinery"
+    "tags": [
+      "charge.mounted.ride-by"
     ]
   },
   "snatch-arrows": {
@@ -532,33 +544,37 @@
     ]
   },
   "ki-throw": {
-    "not_yet": [
-      "a won unarmed trip throws the target prone into any square you threaten: the trip leaves it prone in its own square"
+    "tags": [
+      "maneuver.ki-throw"
     ]
   },
   "under-and-over": {
-    "not_yet": [
-      "an immediate-action trip at +2 against a larger foe whose grapple failed, provoking nothing: the immediate-action budget is lane b2-actions'"
-    ]
+    "tags": ["maneuver.after-grappled.trip"]
   },
   "cleave-through": {
-    "not_yet": [
-      "a free 5-foot step between Cleave's attacks that brings a new foe into reach: Cleave's extra blows are chosen from those threatened when it is declared"
+    "tags": [
+      "attack.cleave.step"
     ]
   },
   "giant-killer": {
-    "not_yet": [
-      "Goblin Cleaver's extra Cleave attacks on creatures one size larger or smaller (lane b2-attack-b's feat), and their +2 circumstance against humanoids (giant)"
+    "tags": ["attack.cleave.any-smaller.upto-1"],
+    "modifiers": [
+      {"type": "combat_mod", "target": "attack", "amount": 2, "bonus_type": "circumstance",
+       "when": {"choice": "cleaving_on", "target": {"subtype": "giant"}},
+       "note": "on Goblin Cleaver's additional attacks against humanoids (giant)"}
     ]
   },
   "orc-hewer": {
-    "not_yet": [
-      "Goblin Cleaver's extra Cleave attacks on creatures your size or smaller (lane b2-attack-b's feat), and their +2 circumstance against humanoids (orc)"
+    "tags": ["attack.cleave.any-smaller.upto-0"],
+    "modifiers": [
+      {"type": "combat_mod", "target": "attack", "amount": 2, "bonus_type": "circumstance",
+       "when": {"choice": "cleaving_on", "target": {"subtype": "orc"}},
+       "note": "on Goblin Cleaver's additional attacks against humanoids (orc)"}
     ]
   },
   "archon-diversion": {
     "not_yet": [
-      "Archon Style's lowered penalty, move-action use and the diverted blow: Archon Style is lane b2-styles'"
+      "'Once per round while using Archon Style, when you have at least one hand free, you can divert one melee weapon attack that would have struck an adjacent ally and take the blow in your ally's stead ... the ally you protected can make an attack of opportunity against the diverted opponent': the attack loop resolves a blow on the one defender it was aimed at, and nothing hands it to another body (the guard's lowered -1 and its move action are built: content/class-abilities/feats-b7-scoped.json)"
     ]
   },
   "bear-hug": {
@@ -572,15 +588,11 @@
     ]
   },
   "fast-crawl": {
-    "not_yet": [
-      "moving at half speed while prone, and a 5-foot step while crawling: no move asks whether the mover is prone, so a crawl is not priced or allowed by rule"
+    "tags": [
+      "movement.crawl.fast"
     ]
   },
-  "friend-to-animals": {
-    "not_yet": [
-      "a standard action: animals within 30 feet save (Will) or cannot attack you until you or your allies attack them — no state yet refuses a creature's attack on one named ref"
-    ]
-  },
+  "friend-to-animals": {},
   "witty-feint": {
     "not_yet": [
       "a dodge bonus to AC against the feinted foe equal to your weapon training bonus, in place of denying his Dexterity: nothing reads the weapon training bonus for the weapon in hand by itself"
@@ -592,8 +604,8 @@
     ]
   },
   "extend-the-bulwark": {
-    "not_yet": [
-      "a free action giving an adjacent ally with the feat half your armour bonus as circumstance AC for a round while you lose it"
+    "tags": [
+      "teamwork.extend-the-bulwark"
     ]
   },
   "collective-recollection": {
@@ -617,8 +629,8 @@
     ]
   },
   "mounted-blade": {
-    "not_yet": [
-      "a second attack at -5 on a foe beside the first after a Ride-By Attack hit: Ride-By Attack is not built (the charge, lane b2-actions)"
+    "tags": [
+      "charge.mounted.blade-follow"
     ]
   },
   "circling-offense": {
@@ -627,13 +639,11 @@
     ]
   },
   "jaguar-pounce": {
-    "not_yet": [
-      "the first melee attack of a charge or Spring Attack against a flat-footed or helpless foe threatens as Improved Critical: charge and Spring Attack are lane b2-actions'"
-    ]
+    "tags": ["crit.pounce.flat-footed"]
   },
   "broken-wing-gambit": {
-    "not_yet": [
-      "a free action after a hit granting the foe +2 attack and damage against you, its attack then provoking from allies with the feat"
+    "tags": [
+      "teamwork.broken-wing-gambit"
     ]
   },
   "cavalry-formation": {
@@ -642,8 +652,8 @@
     ]
   },
   "clustered-shots": {
-    "not_yet": [
-      "damage reduction applied once to the total of a full attack's ranged hits on one foe: each hit meets the reduction alone"
+    "tags": [
+      "dr.clustered-shots"
     ]
   },
   "deceptive-exchange": {
@@ -662,14 +672,12 @@
     ]
   },
   "improved-two-weapon-feint": {
-    "not_yet": [
-      "forgoing the first primary-hand attack of a two-weapon full attack to feint, the foe denied Dexterity for the rest of your turn"
+    "tags": [
+      "skill.bluff.feint.two-weapon-turn"
     ]
   },
   "two-weapon-feint": {
-    "not_yet": [
-      "forgoing the first primary-hand attack of a two-weapon full attack to make a feint"
-    ]
+    "choice": "two_weapon_feint"
   },
   "mocking-dance": {
     "not_yet": [
@@ -687,8 +695,11 @@
     ]
   },
   "raging-hurler": {
+    "tags": [
+      "throw.raging"
+    ],
     "not_yet": [
-      "while raging: two-handed weapons thrown as a standard action, thrown range increments doubled, improvised objects picked up as part of the throw"
+      "picking up an unattended object within reach as part of the attack action to throw it: an improvised throw is of a thing already held or on the shelf (Engine._improvised_held), and no object on the ground is picked up by the throw"
     ]
   },
   "school-strike": {

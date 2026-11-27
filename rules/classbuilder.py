@@ -33,6 +33,7 @@ through `validate_effect` here rather than straight to `effectspec.validate`:
 """
 from __future__ import annotations
 
+import functools
 import re
 from dataclasses import dataclass, field as dc_field
 
@@ -987,6 +988,11 @@ def _validate_grants(d: dict, path: dict, at: str, resolved_names: set,
                     f"{', '.join(sorted(pool_ids))}.")
             if _int(got.get("amount", 1)) is None:
                 problems.append(f"{gat}.{field_name}: amount must be a number.")
+            # Feat loop b7-small: the pool paid from first (Extra Channel's paladin uses).
+            if got.get("first") is not None and pool_ids \
+                    and str(got["first"]).lower() not in pool_ids:
+                problems.append(f"{gat}.{field_name}.first: this class declares no pool "
+                                f"called {got['first']!r}.")
         for i, spec in enumerate(doc.get("modifiers") or []):
             if not isinstance(spec, dict) or \
                     str(spec.get("type", "")) not in _MOD_TYPES:
@@ -1141,11 +1147,32 @@ _FEAT_DOC_KEYS = frozenset({"modifiers", "tags", "budget", "choice", "attack_abi
                             "stacks", "summoned", "summon_extra", "metamagic", "crit_range",
                             "on_hit",
                             # Feat loop b2-styles: rerolls and after-the-die bonuses.
-                            "luck"})
+                            "luck",
+                            # Feat loop b3 (2026-11-26): what a feat answers in a fight
+                            # (rules/feat_events.py), the class choices it adds a pick to
+                            # (Extra Rage Power: `classes.feat_slots`), and the precision
+                            # dice a blow carries (Precise Strike: `Engine._b3_precision`).
+                            "triggers", "choice_slots", "precision",
+                            # Feat loop b3-arcane: a bloodline's powers by feat
+                            # (Eldritch Heritage; rules/grantedpowers.heritage_sources).
+                            "heritage",
+                            # Spells added to the class list (Unsanctioned Knowledge;
+                            # rules/casting.feat_list_spells).
+                            "spell_list_add",
+                            # Feat loop b4-moves: a natural attack the feat grants
+                            # (Razortusk's bite; Actor.natural_weapon reads it).
+                            "natural_weapons"})
 
 # The keys a feat's `luck` entry may carry (rules/luck.py, which reads them).
 _LUCK_KEYS = frozenset({"reroll", "bonus", "ally_save", "on_reroll", "surge", "rolls",
-                        "per_day", "bonus_type"})
+                        "per_day", "bonus_type", "against",
+                        # Feat loop b4-other: a critical's confirmation against the
+                        # bearer, a roll made twice, and the tag an entry holds while.
+                        "confirm_against", "twice", "while",
+                        # Feat loop b5-other: take 10, a lent feat, a twice paid for.
+                        "take_ten", "lend", "spends",
+                        # Feat loop b7-scoped: what the roll must NOT be made against.
+                        "not_against"})
 
 
 def _luck_problems(at: str, entries) -> list[str]:
@@ -1169,6 +1196,17 @@ def _luck_problems(at: str, entries) -> list[str]:
             out.append(f"{where}: exactly one of {', '.join(luck_mod.KINDS)}.")
         if "reroll" in e and e["reroll"] not in ("natural_1", "any"):
             out.append(f"{where}.reroll: \"natural_1\" or \"any\".")
+        if "confirm_against" in e and e["confirm_against"] not in ("lowest", "reroll"):
+            out.append(f"{where}.confirm_against: \"lowest\" or \"reroll\".")
+        if "twice" in e and e["twice"] != "higher":
+            out.append(f"{where}.twice: \"higher\".")
+        if "take_ten" in e and e["take_ten"] is not True:
+            out.append(f"{where}.take_ten: true.")
+        for k in ("lend", "spends"):
+            if k in e and not (isinstance(e[k], str) and e[k]):
+                out.append(f"{where}.{k}: a feat id, like \"inexplicable-luck\".")
+        if "spends" in e and "twice" not in e:
+            out.append(f"{where}.spends: rides a `twice` entry.")
         if "bonus" in e and (not isinstance(e["bonus"], dict) or not e["bonus"]
                              or set(e["bonus"]) - {"before", "after"}):
             out.append(f"{where}.bonus: {{\"before\": 8, \"after\": 4}}.")
@@ -1176,14 +1214,30 @@ def _luck_problems(at: str, entries) -> list[str]:
         if not isinstance(rolls, list) or not all(isinstance(r, str) and r for r in rolls):
             out.append(f"{where}.rolls: a list of roll kinds — attack, save, save.fort, "
                        f"skill, skill.disable device, ability, d20.")
+        for key in ("against", "not_against"):          # not_against: feat loop b7
+            if key not in e:
+                continue
+            from .effectspec import AGAINST
+
+            if not isinstance(e[key], list) or not e[key] \
+                    or set(e[key]) - set(AGAINST):
+                out.append(f"{where}.{key}: a list of what the roll is "
+                           f"{'not ' if key == 'not_against' else ''}made against, "
+                           f"each one of {', '.join(AGAINST)}.")
         if not isinstance(e.get("per_day", 0), int) or int(e.get("per_day", 0)) < 0:
             out.append(f"{where}.per_day: a count of uses a day, or left out for no limit.")
     return out
 
 # What a feat's `on_hit` may lay on the creature a melee blow just struck (feat loop b1,
 # 2026-11-22): the attack riders' own executors (`Engine._RIDERS`), each key it reads.
-_ON_HIT_KINDS = {"bleed": {"kind", "when", "amount"},
-                 "save_condition": {"kind", "when", "condition", "save", "dc", "for"},
+_ON_HIT_KINDS = {"bleed": {"kind", "when", "amount",
+                           "times"},        # Feat loop b7-small: Tiger Style's two turns
+                 "save_condition": {"kind", "when", "condition", "save", "dc", "for",
+                                    # Feat loop b5-maneuver: a hold a check ends (Marid
+                                    # Spirit's ice, `maneuver_feats.escape_payload`).
+                                    "escape_dc"},
+                 # Feat loop b5-maneuver: Efreeti Stance (`maneuver_feats.rider_catch_fire`).
+                 "catch_fire": {"kind", "when", "save", "dc"},
                  # Feat loop b2 (`Engine._FEAT_RIDERS`): a free manoeuvre on the hit (Shield
                  # Slam, Shield Snag, Sliding Axe Throw), a free demoralize (Enforcer,
                  # Intimidating Confidence), a condition the hit lays (Footslasher), an
@@ -1193,7 +1247,9 @@ _ON_HIT_KINDS = {"bleed": {"kind", "when", "amount"},
                               "unless_held"},
                  "demoralize": {"kind", "when", "rounds", "crit_condition", "crit_bonus",
                                 "all_threatened"},
-                 "condition": {"kind", "when", "condition", "rounds", "tell"},
+                 "condition": {"kind", "when", "condition", "rounds", "tell",
+                               # Feat loop b7-scoped: dice on the rounds (Dragon Ferocity).
+                               "rounds_roll"},
                  "ally_swing": {"kind", "when", "flanking"},
                  "free_swing": {"kind", "when"}}
 
@@ -1282,7 +1338,10 @@ def _feat_funnel_targets() -> set[str]:
                 out.add(f"pool.{str(node['pool']['id']).strip().lower()}")
             prefix = node.get("bonus_from")
             if isinstance(prefix, str) and prefix.strip():
-                out.update({f"{prefix.strip()}.dc", f"{prefix.strip()}.damage"})
+                out.update({f"{prefix.strip()}.{k}"
+                            for k in ("dc", "damage", "range", "linger",
+                                      # Feat loop b5-maneuver: dice on a miss.
+                                      "miss")})
             for v in node.values():
                 walk(v)
         elif isinstance(node, list):
@@ -1290,7 +1349,32 @@ def _feat_funnel_targets() -> set[str]:
                 walk(v)
 
     walk(class_abilities.documents())
+    # Feat loop b4-other: a luck feat's own uses a day (`luck.pool_id`, the feat's id) —
+    # Bestow Luck's "an extra use per day of your Defiant Luck ability".
+    out |= _luck_pool_targets()
     return out
+
+
+@functools.cache
+def _luck_pool_targets() -> frozenset[str]:
+    """`pool.<feat id>` for every feat document whose `luck` counts uses a day, read off
+    the files themselves: asking `feats.documents()` here would validate inside its own
+    validation."""
+    import json
+    from pathlib import Path
+
+    from django.conf import settings
+
+    out = set()
+    folder = Path(settings.BASE_DIR) / "content" / "feats" / "mechanics"
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else ():
+        for fid, doc in json.loads(path.read_text(encoding="utf-8")).items():
+            if isinstance(doc, dict) and any(isinstance(e, dict) and e.get("per_day")
+                                             for e in doc.get("luck") or ()):
+                out.add(f"pool.{str(fid).strip().lower()}")
+    return frozenset(out)
+
+
 _FEAT_MOD_KEYS = frozenset({"type", "target", "amount", "formula", "bonus_type", "scope",
                             "when", "note"})
 
@@ -1464,6 +1548,46 @@ def validate_feat_document(feat_id: str, doc) -> list[str]:
         problems.extend(_on_hit_problems(at, doc["on_hit"], doc))
     if doc.get("luck") is not None:
         problems.extend(_luck_problems(at, doc["luck"]))
+    if doc.get("triggers") is not None:
+        from . import feat_events
+
+        problems.extend(feat_events.problems(at, doc["triggers"], doc))
+    slots = doc.get("choice_slots")
+    if slots is not None and (not isinstance(slots, dict) or not slots or any(
+            not isinstance(n, int) or n < 1 for n in slots.values())):
+        problems.append(f"{at}.choice_slots: a map of class choice id to picks added, "
+                        f"like {{\"rage power\": 1}}.")
+    for i, entry in enumerate(doc.get("precision") or ()):
+        if not isinstance(entry, dict) or set(entry) - {"dice", "when"} \
+                or not re.fullmatch(r"[0-9]+d[0-9]+", str(entry.get("dice") or "")):
+            problems.append(f"{at}.precision[{i}]: {{\"dice\": \"1d6\", \"when\": {{...}}}}.")
+            continue
+        when = entry.get("when")
+        if isinstance(when, dict) and when:
+            rest = {k: v for k, v in when.items() if k != "bearer"}
+            if rest:
+                problems.extend(effectspec.when_problems(rest, f"{at}.precision[{i}].when"))
+    add = doc.get("spell_list_add")
+    if add is not None and (
+            not isinstance(add, dict) or set(add) - {"from", "levels"}
+            or not add.get("from") or not all(isinstance(x, str) for x in add["from"])
+            or not add.get("levels")
+            or not all(isinstance(n, int) and 0 <= n <= 9 for n in add["levels"])):
+        problems.append(
+            f"{at}.spell_list_add: {{\"from\": [\"cleric\", \"bard\"], \"levels\": [1, 2]}} "
+            f"— the class lists the picks come from and the one level each pick adds.")
+    heritage = doc.get("heritage")
+
+    if heritage is not None and (
+            not isinstance(heritage, dict)
+            or set(heritage) - {"powers", "level_offset", "pick", "lifts"}
+            or not heritage.get("powers")
+            or not all(isinstance(n, int) and 1 <= n <= 20 for n in heritage["powers"])
+            or not isinstance(heritage.get("level_offset", 0), int)):
+        problems.append(
+            f"{at}.heritage: {{\"powers\": [1], \"level_offset\": -2}} — the bloodline "
+            f"power levels it gives, `pick` when the parenthetical names one of them, "
+            f"`lifts` when the character level becomes the sorcerer level for them all.")
     sub = doc.get("cmb_ability")
     if sub is not None:
         from .tables import ABILITIES

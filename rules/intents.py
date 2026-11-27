@@ -316,6 +316,8 @@ OPS: dict[str, tuple[tuple[str, ...], tuple[str, ...], str]] = {
                            "feint", "tumble", "care", "display", "square",
                            # Disengaging Feint's feint (feat loop b2, skilluses.feint).
                            "disengage",
+                           # Antagonize's door (feat loop b6-rules, rules/antagonize.py).
+                           "antagonize", "well_prepared",
                            # Round 2 (skills-mind): the thing appraised or studied, and
                            # the subject a Knowledge question is about: names the engine
                            # grounds (`tradecraft.carries`, the world's own index), never
@@ -390,7 +392,24 @@ OPS: dict[str, tuple[tuple[str, ...], tuple[str, ...], str]] = {
                     "aid", "aid_ally", "aid_with",
                     # Feat loop b2: five more feats' declared options (sheet.ATTACK_CHOICES).
                     "risky_striker", "shield_of_swings", "pinpoint_targeting",
-                    "footslasher", "sliding_axe_throw"), "player"),
+                    "footslasher", "sliding_axe_throw",
+                    # Feat loop b3: four more (sheet.ATTACK_CHOICES).
+                    "furious_finish", "pushing_assault", "dragonslayer", "wingclipper",
+                    # Feat loop b4-combat: eight more (sheet.ATTACK_CHOICES).
+                    "death_or_glory", "punch_through", "deadly_finish", "reckless_aim",
+                    "butterfly_sting", "two_handed_throw", "hamatulatsu",
+                    "cockatrice_strike",
+                    # Feat loop b4-maneuver (sheet.ATTACK_CHOICES).
+                    "tripping_twirl", "feinting_flurry", "gory_finish",
+                    # Feat loop b5-maneuver (sheet.ATTACK_CHOICES).
+                    "furys_snare",
+                    # Feat loop b6-rules (sheet.ATTACK_CHOICES): Stalwart.
+                    "stalwart",
+                    # Feat loop b7-moves (sheet.ATTACK_CHOICES): Tiger Pounce.
+                    "tiger_pounce",
+                    # Feat loop b7-small (sheet.ATTACK_CHOICES).
+                    "two_weapon_feint", "impact_bull_rush"),
+                   "player"),
     # `lethality` because a Blood Bender paying for an ability in non-lethal
     # damage and one taking a sword are not in the same trouble.
     # `when`: the "against X only" clause a jar's or a flask's document carries (alchemy
@@ -453,7 +472,9 @@ OPS: dict[str, tuple[tuple[str, ...], tuple[str, ...], str]] = {
     # (`light.carried`, with `light`: {radius_ft, raised_ft}). Engine-written only — an
     # amount op (AMOUNT_OPS), refused without a document behind it, since "I grant myself
     # darkvision" is a number of feet nobody wrote down.
-    "grant": (("tag",), ("to", "name", "duration", "light", "per_round"), "hidden"),
+    # Feat loop b4-crafting: `borrowed`, a sanguine elixir's lent bloodline power.
+    "grant": (("tag",), ("to", "name", "duration", "light", "per_round", "borrowed"),
+              "hidden"),
     # Fire that clings (alchemist's fire's next round, plan §16.6): `state.burning` with
     # its own per-round damage, put out by `extinguish`. Engine-written only, as `grant`.
     "burn": (("dice",), ("to", "damage_type", "rounds", "put_out_with", "put_out_dc",
@@ -466,7 +487,15 @@ OPS: dict[str, tuple[tuple[str, ...], tuple[str, ...], str]] = {
     # Total defense (CRB, Combat): a standard action, +4 dodge AC (+6 with 3 ranks of
     # Acrobatics) and no attacks of opportunity until the next turn. Nothing to roll; the
     # combat bar's (`Engine._op_total_defense`), not offered to the reader.
-    "total_defense": ((), (), "hidden"),
+    # `stalwart`: Stalwart's trade of the dodge for DR (feat loop b6-rules).
+    "total_defense": ((), ("stalwart",), "hidden"),
+    # Ready (CRB, Combat; feat loop b5-core): a trigger and an action from closed lists
+    # (rules/readied.py TRIGGERS, ACTIONS); `patient` is Patient Strike's full-round
+    # readying. The combat bar's (`Engine._op_ready`), never the reader's (CODE_ONLY_OPS).
+    "ready": (("trigger", "action"), ("patient",), "hidden"),
+    # A crossbow loaded (feat loop b5-core, rules/reloading.py): spliced in front of a shot
+    # by the engine, never written by a model (CODE_ONLY_OPS).
+    "reload": ((), ("weapon",), "hidden"),
     # Entering a combat style (Ultimate Combat, Style Feats): a swift action, in a fight,
     # one style at a time. `style` is the style feat's id. The combat bar's
     # (`Engine._op_style`), never the reader's (CODE_ONLY_OPS).
@@ -913,7 +942,10 @@ CODE_ONLY_PARAMS = frozenset({"undecided", "not_here", "looks_in", "defending", 
                               # hold it ends; honoured only with an engine origin.
                               "breaks",
                               # The table's Start a fight (play/views.py `combat_act`).
-                              "squares_off"})
+                              "squares_off",
+                              # Feat loop b4-crafting: a sanguine elixir's borrowed power,
+                              # honoured only with an item origin (`Engine._op_grant`).
+                              "borrowed"})
 # Ops only code writes: left out of the plan's op enum (gm/prompts.py) and dropped from a
 # plan that writes one anyway (`acts_to_ops.apply`). A job is offered, taken and turned
 # down by the reader's closed answer about the player's own words, never by the planner:
@@ -928,7 +960,10 @@ CODE_ONLY_PARAMS = frozenset({"undecided", "not_here", "looks_in", "defending", 
 # `bout` since 2026-11-18: the reader's `challenge` act at an arena (`acts_to_ops._challenge`).
 CODE_ONLY_OPS = frozenset({"job", "make", "craft", "greet", "commission", "harvest",
                            "disguise", "surrender", "bout", "live_off_land", "hunt",
-                           "hex_move", "hex_enter", "style"})
+                           "hex_move", "hex_enter", "style",
+                           # Feat loop b5-core: the combat bar's readied action, and
+                           # the reload the engine splices before a crossbow's shot.
+                           "ready", "reload"})
 # Ops only the author's own hand writes (`/cheat`, origin `author:`): left out of the
 # turn's op enum like the code-only ops, but offered to the cheat (`prompts.CHEAT_OPS`),
 # and refused by the engine from any other origin. `xp` since 2026-11-07 (audit #22): a
@@ -990,7 +1025,9 @@ PLAYER_FIXABLE = frozenset({
     "no_such_weapon", "out_of_reach", "absent_ground",
     # The cast-time choices (lane C): which creature, which energy, which metamagic are the
     # player's to make; a plan that invents one is a choice the player never made.
-    "choose_creature", "choose_energy", "metamagic"})
+    "choose_creature", "choose_energy", "metamagic",
+    # Feat loop b5-core: a costly material component the character does not carry.
+    "no_component"})
 
 
 class IntentError(ValueError):
@@ -1121,7 +1158,22 @@ FLAG_PARAMS = frozenset({"full_attack", "power_attack", "drain", "risky", "faile
                          "stunning_assault", "scorpion_style", "second_chance",
                          "risky_striker", "shield_of_swings",
                          "pinpoint_targeting", "footslasher", "sliding_axe_throw",
-                         "disengage", "squares_off"})
+                         "furious_finish", "pushing_assault", "dragonslayer", "wingclipper",
+                         # Feat loop b4-combat:
+                         "death_or_glory", "punch_through", "deadly_finish", "reckless_aim",
+                         "butterfly_sting", "two_handed_throw", "hamatulatsu",
+                         "cockatrice_strike",
+                         # Feat loop b4-maneuver.
+                         "tripping_twirl", "feinting_flurry", "gory_finish",
+                         "disengage", "squares_off",
+                         # Feat loop b5-maneuver.
+                         "furys_snare",
+                         # Feat loop b6-rules.
+                         "stalwart",
+                         # Feat loop b7-moves.
+                         "tiger_pounce",
+                         # Feat loop b7-small.
+                         "two_weapon_feint", "impact_bull_rush"})
 from .skilluses import OWN_DOORS as _OWN_DOORS  # noqa: E402 — the uses with their own door
 
 
@@ -1530,7 +1582,11 @@ def _check_params(intent: Intent, index: int) -> None:
                               "and keep diversion.", "schema", index)
         # A use with its own row is rolled at the row's DC (rules/skilluses.py OWN_DOORS):
         # it needs nothing to beat from the plan, and a plan's number beside it is refused.
-        own = next(((sk, flag) for (sk, flag) in _OWN_DOORS if p.get(flag)), None)
+        # Feat loop b6-rules: one flag may be a use of two skills (Antagonize's Diplomacy
+        # or Intimidate): the skill named wins.
+        own = next(((sk, flag) for (sk, flag) in _OWN_DOORS
+                    if p.get(flag) and sk == p.get("skill")), None) \
+            or next(((sk, flag) for (sk, flag) in _OWN_DOORS if p.get(flag)), None)
         if own and own[0] != p.get("skill"):
             raise IntentError(f"check: {own[1]} is a use of {own[0]}. Make that the skill, "
                               f"or drop {own[1]}.", "schema", index)

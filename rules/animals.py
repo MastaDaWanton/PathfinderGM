@@ -283,6 +283,12 @@ def _mods(actor, animal, *, untrained_ok: bool):
     if link:
         mods.append(Modifier(int(_row("wild-empathy")["link_bonus"]),
                              "the link with an animal companion", "circumstance"))
+    # Falconer's Art (ISWG): "+2 bonus on Animal Handling checks made to train or control
+    # birds of prey" — its document's tag, and the animal answered by what it is.
+    from . import feat_events
+
+    if actor.has_state(feat_events.HANDLES_BIRDS) and feat_events.bird_of_prey(animal):
+        mods.append(Modifier(2, "Falconer's Art (a bird of prey)"))
     return mods, label, ""
 
 
@@ -641,33 +647,54 @@ _register()
 
 # --- wild empathy ---------------------------------------------------------------------------
 
-def empathy_reaches(target) -> int | None:
+# Vermin Heart (APG p.173, aonprd 2026-11-26): "You may use wild empathy to influence vermin
+# as easily as you influence animals", and target vermin "with spells and special abilities
+# that only affect animals" — held as this tag by the feat's document (b3-arcane.json).
+VERMIN_AS_ANIMALS = "reach.vermin-as-animals"
+
+
+def empathy_reaches(target, by=None) -> int | None:
     """The check's term for this creature, or None when wild empathy cannot reach it: an
-    animal at +0, a magical beast of Int 1 or 2 at -4 (CRB)."""
+    animal at +0, a magical beast of Int 1 or 2 at -4 (CRB); vermin at +0 for one who
+    holds Vermin Heart."""
     if target is None:
         return None
     if target.has_state("type.animal"):
         return 0
+    if target.has_state("type.vermin") and by is not None \
+            and by.has_state(VERMIN_AS_ANIMALS):
+        return 0
     if target.has_state("type.magical-beast") and _int(target) in (1, 2):
         return int(_row("wild-empathy")["magical_beast"])
+    # Feat loop b4-maneuver: Greater Wild Empathy's chosen kind of creature.
+    from . import maneuver_feats
+
+    if by is not None and maneuver_feats.empathy_reaches_more(target, by):
+        return 0
     return None
 
 
-def wild_empathy(engine, intent, actor, target, partial):
+def wild_empathy(engine, intent, actor, target, partial, how: str = "diplomacy"):
     """Wild empathy: Diplomacy's Influence Attitude for animals, by the same machinery —
-    the attitude's DC, the once-a-day limit, `Engine._sway` (the one applicator)."""
+    the attitude's DC, the once-a-day limit, `Engine._sway` (the one applicator). `how`
+    "intimidate" is Greater Wild Empathy's "use wild empathy to duplicate an Intimidate
+    check rather than a Diplomacy check" (feat loop b4-maneuver): Intimidate's DC and
+    Intimidate's consequence, the wild empathy roll."""
     from . import attitude as attitude_mod
     from . import dc as dc_mod
     from .dice import Modifier
     from .skilluses import _outcome
 
     r = _row("wild-empathy")
-    penalty = empathy_reaches(target)
+    penalty = empathy_reaches(target, actor)
     if penalty is None:
         return _refused(engine, intent, f"Wild empathy reaches animals, and magical beasts "
                                         f"of an animal's mind: not {target.name}. Nothing "
                                         f"is rolled.")
-    if engine.scene.in_encounter:
+    # Fast Empathy (UM, feat loop b4-other): "Using wild empathy is a standard action for
+    # you" — its document's tag lets it into a fight's round, where the check op spends
+    # the standard action as any check does.
+    if engine.scene.in_encounter and not actor.has_state("empathy.fast"):
         return _refused(engine, intent, f"Wild empathy takes a minute of calm work, not a "
                                         f"fight's round. Nothing is rolled.")
     gap = engine._gap_ft(actor, target)
@@ -675,29 +702,40 @@ def wild_empathy(engine, intent, actor, target, partial):
         return _refused(engine, intent, f"{target.name} is {int(gap)} feet away: wild "
                                         f"empathy works within {r['range_ft']} feet. "
                                         f"Nothing is rolled.")
-    refused = engine._sway_refusal(intent, actor, target, "diplomacy")
+    refused = engine._sway_refusal(intent, actor, target, how)
     if refused is not None:
         return refused
-    mods = [Modifier(int(actor.level), f"{actor.char_class} level"),
-            Modifier(int(actor.ability_mod("cha")), "Charisma")]
+    mods = empathy_mods(actor)
     if penalty:
         mods.append(Modifier(penalty, "a magical beast"))
     if _link(target, actor):
         mods.append(Modifier(int(r["link_bonus"]), "the link with an animal companion",
                              "circumstance"))
-    value = attitude_mod.influence_dc(target)
+    value = (attitude_mod.intimidate_dc(target) if how == "intimidate"
+             else attitude_mod.influence_dc(target))
     roll = engine._roll_or_suspend(intent, actor, mods, label="Wild empathy check",
                                    dc=value, partial=partial)
     margin = roll.total - value
-    moved, effects = engine._sway(actor, target, "diplomacy", margin,
+    moved, effects = engine._sway(actor, target, how, margin,
                                   intent.because or "wild empathy")
     tell = (f"{actor.name} works on {target.name} with wild empathy"
             + (f"{dc_mod.by(margin)}." if margin >= 0 else f", and misses by {-margin}.")
             + f" {moved}")
     return _outcome(intent, rolls=[roll], dc_value=value,
-                    basis="wild empathy: " + attitude_mod.dc_basis(target, "diplomacy"),
+                    basis="wild empathy: " + attitude_mod.dc_basis(target, how),
                     verdict="success" if margin >= 0 else "failure", margin=margin,
                     effects=effects, tell=tell.strip())
+
+
+def empathy_mods(actor) -> list:
+    """The wild empathy roll's terms: "1d20 and adds his druid level and his Charisma
+    modifier" (CRB), and what the funnel aims at it (`wild_empathy`: Greater Wild
+    Empathy's +2 insight, feat loop b4-maneuver)."""
+    from .dice import Modifier, stack
+
+    return [Modifier(int(actor.level), f"{actor.char_class} level"),
+            Modifier(int(actor.ability_mod("cha")), "Charisma"),
+            *stack(actor._buff_mods("combat_mod", "wild_empathy"))]
 
 
 def social_door(engine, intent, actor, skill: str, partial):
@@ -707,6 +745,12 @@ def social_door(engine, intent, actor, skill: str, partial):
     skill = str(skill or "").lower()
     if skill == "handle animal":
         return check(engine, intent, actor, partial)
+    # Feat loop b4-maneuver: Greater Wild Empathy's Intimidate by wild empathy.
+    from . import maneuver_feats
+
+    cowed = maneuver_feats.empathy_intimidates(engine, intent, actor, skill, partial)
+    if cowed is not None:
+        return cowed
     if skill != "diplomacy" or intent.params.get("opposed_by"):
         return None
     from .skilluses import _target
@@ -715,7 +759,7 @@ def social_door(engine, intent, actor, skill: str, partial):
     bar = diplomacy_bar(target, actor)
     if not bar:
         return None
-    if actor.has_state("class.wild-empathy") and empathy_reaches(target) is not None \
+    if actor.has_state("class.wild-empathy") and empathy_reaches(target, actor) is not None \
             and not intent.params.get("request"):
         return wild_empathy(engine, intent, actor, target, partial)
     return _refused(engine, intent,

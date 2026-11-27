@@ -32,6 +32,8 @@ from . import crafting
 from . import dc as dc_mod
 from . import effectspec
 from . import metamagic
+from . import feat_events
+from . import strike_feats
 from . import finish_uses
 from . import foraging
 from . import ingredients as ing_mod
@@ -46,6 +48,7 @@ from . import worldclass
 from . import grid as gridmod
 from . import guards as guards_mod
 from . import reactions
+from . import readied
 from . import services as services_mod
 from . import spells as spells_mod
 from . import weapons as weapons_mod
@@ -53,6 +56,7 @@ from .activeeffect import ActiveEffect
 from .guards import Guard, Packet
 from .dice import Dice, Modifier, Roll, d20_succeeds, natural_said
 from . import luck as luck_mod
+from . import maneuver_feats                 # feat loop b4-maneuver
 from .grid import Grid
 from . import hazards
 from . import deeds
@@ -165,6 +169,18 @@ def _drowning_ground(actor) -> bool:
             or actor.has_state(states.UNDER_WATER)):
         return False
     return not water.breathes_water(actor)
+
+
+CHOKED = "state.silenced.choked"
+
+
+def _airless(actor) -> bool:
+    """Whether this creature has no air to breathe: under water it cannot breathe, or
+    held in a chokehold — "cannot breathe or speak" (UC, Chokehold) — which the book's
+    suffocation rule runs the drowning ladder for (CRB, Environment, Suffocation: "A
+    character who has no air to breathe can hold her breath for 2 rounds per point of
+    Constitution", then the same checks). Feat loop b7-small."""
+    return _drowning_ground(actor) or actor.has_state(CHOKED)
 
 
 class _Here(Mapping):
@@ -327,6 +343,11 @@ class Scene:
     # The round each combatant last made an attack on its own turn (feat loop b2):
     # Furious Focus's "the first attack you make each turn" (APG). `move_spent`'s shape.
     swung: dict[str, int] = field(default_factory=dict)
+    # Feat loop b7-scoped: each combatant's last attack action that hit, as [round, the
+    # one it hit, weapon key, "melee" | "ranged"] — Broken Wing Gambit's "Whenever you make
+    # a melee attack and hit your opponent, you can use a free action", Janni Tempest's
+    # "a foe your unarmed strike just hit". `move_spent`'s shape: no second ticker.
+    last_hit: dict[str, list] = field(default_factory=dict)
     # The round whose turn's swift action is spent, by ref (feat loop b2, 2026-11-22). CRB,
     # Combat, Action Types: "You can perform only a single swift action per turn", and an
     # immediate action taken when it is not your turn "counts as your swift action for
@@ -334,6 +355,12 @@ class Scene:
     # off-turn may set one round ahead (`Engine._spend_swift`). `move_spent`'s shape and
     # reason: no second ticker, a stale entry is a round that is not this one.
     swift_spent: dict[str, int] = field(default_factory=dict)
+    # Feat loop b5-core: the round each combatant last moved on the grid, and whether that
+    # round's first movement was the 5-foot step — [round, "step" | "move"]
+    # (rules/stepping.py). `move_spent` cannot say it: a draw spends the move action and
+    # moves nobody, and "you can't take a 5-foot step in the same round that you move any
+    # distance" asks about the feet. `move_spent`'s shape and reason: no second ticker.
+    walked: dict[str, list] = field(default_factory=dict)
     # What the player's character last struck with this encounter — the weapon and the
     # lethality their own words chose — and what was in hand then, by ref. A blow that
     # names no means carries on with these (`Engine._standing_means`), as a standing action
@@ -1196,6 +1223,10 @@ class Scene:
         # which is right: the successor's turn belongs to the round already running.
         first = 0 if self.turn_is_next else 1
         self.turn_is_next = False
+        # Leaving a slot is the end of its holder's turn: what lasts "until the end of
+        # your next turn" (Orc Ferocity) goes now, and the body is read again.
+        if first and 0 <= self.turn < len(self.initiative):
+            self.hazards.extend(self._turn_ended(self.initiative[self.turn][0]))
         for step in range(first, len(self.initiative) + first):
             reached = self.turn + step
             nxt = reached % len(self.initiative)
@@ -1225,10 +1256,18 @@ class Scene:
                     had = list(a.effects)
                     if a.tick_effects(1):
                         self.hazards.extend(_ended_records(a, had))
+                        # What ran out may have been holding the body up (Orc
+                        # Ferocity's backstop): the hit-point ladder is asked again.
+                        self.hazards.extend(a.hp_state_records())
                     self.hazards.extend(
                         {"kind": "pool_ready", "ref": a.ref, "pool": pid}
                         for pid in a.tick_pools(1))
                     self.hazards.extend(self._drain_periodic(a))
+                    # Feat loop b7-small: a round in a chokehold is a round of held breath
+                    # (`_airless`); `Engine.breathe` rolls the ladder. Water's own clock
+                    # is the swim's and the stretch's.
+                    if a.has_state(CHOKED) and not _drowning_ground(a):
+                        a.held_breath_rounds += 1
                 # Appended, for the reason the next comment gives about `hazards`, and
                 # it was left as an assignment when that one was fixed. One call now
                 # skips up to twenty rounds looking for somebody able to act, so only
@@ -1250,6 +1289,8 @@ class Scene:
                 # narrated and the fight simply ended with no reason given.
                 self.hazards.extend(self.tick_standing(1))
             ref = self.initiative[nxt][0]
+            # Feat loop b5-core: a readied action not taken lapses at its holder's turn.
+            self.hazards.extend(readied.lapse(self, ref))
             # Their turn has come round, able or not: a hold that a new save may end
             # (hold person) is tried now, and trying it is the turn (a full-round action).
             self.hazards.extend(self._held_saves(ref))
@@ -1257,6 +1298,7 @@ class Scene:
             # slot stops the walk as a downed player's does, and the popup is the turn.
             if (halt_on is not None and ref == halt_on) or self.held_pc(ref):
                 self.turn = nxt          # their slot, able or not (`advance_turn`)
+                self._turn_begun(ref)
                 return ref
             # The one caller that wants "can act now" rather than "still in the fight":
             # a stunned combatant stays in the initiative order and on the panel, and
@@ -1265,8 +1307,40 @@ class Scene:
             if self.conscious(ref) and self.actors[ref].can_act():
                 self.turn = nxt
                 self.acted.add(ref)
+                self._turn_begun(ref)
                 return ref
         return None                      # nobody able this pass
+
+    @staticmethod
+    def _ends_next_turn(e) -> bool:
+        return bool(((e.payload or {}).get("ends_when") or {}).get("end_of_next_turn"))
+
+    def _turn_begun(self, ref: str) -> None:
+        """Arm each `ends_when.end_of_next_turn` effect on `ref`: this is that next turn."""
+        for e in getattr(self.people.get(ref), "effects", ()):
+            if self._ends_next_turn(e):
+                e.payload["turn_begun"] = True
+
+    def _turn_ended(self, ref: str) -> list[dict]:
+        """End what lasted until the end of `ref`'s next turn, armed by `_turn_begun` (a
+        turn already running when it was laid is not the next one), through the
+        applicator, and read the body again: Orc Ferocity's round run out is "falls
+        unconscious and begins dying" unless healed above 0 meanwhile."""
+        who = self.people.get(ref)
+        if who is None:
+            return []
+        # Feat loop b6-partials: a body still prone as its turn ends has been prone "since
+        # the end of your last turn" from now on (Prone Shooter asks the child tag); the
+        # condition's removal takes it.
+        for e in who.effects:
+            if e.key == "prone" and states.PRONE_SETTLED not in (e.tags or ()):
+                e.tags = tuple(e.tags or ()) + (states.PRONE_SETTLED,)
+        had = list(who.effects)
+        gone = who.remove_effects(match=lambda e: self._ends_next_turn(e)
+                                  and e.payload.get("turn_begun"))
+        if not gone:
+            return []
+        return _ended_records(who, had) + who.hp_state_records()
 
     def held_pc(self, ref: str):
         """The player's hold that a save on their turn may end — the first effect on them
@@ -1353,6 +1427,17 @@ class Scene:
         out.extend(actor.run_periodic("round", 1, self._dice))
         return out
 
+    def lingering_end(self, actor: "Actor", key: str) -> list[dict]:
+        """End what a lingering stance of `actor`'s under `key` still leaves on others."""
+        out = []
+        for other in list(self.actors.values()):
+            gone = other.remove_effects(match=lambda x: isinstance(x.payload, dict)
+                                        and x.payload.get("lingers_for") == actor.ref
+                                        and x.payload.get("lingers_key") == key)
+            out.extend({"kind": "effect_ended", "ref": other.ref, "what": g.name or g.key,
+                        "origin": g.origin} for g in gone)
+        return out
+
     def stance_ended(self, actor: "Actor", e: "ActiveEffect") -> tuple[list[dict], list[str]]:
         """What a document's stance leaves when it ends, however it ended — dismissed,
         or run dry by its upkeep. Two things, both declared in its payload:
@@ -1370,9 +1455,24 @@ class Scene:
         records: list[dict] = []
         said: list[str] = []
         source = str(payload.get("linked_source") or "")
+        linger = int(payload.get("linger") or 0)
         for ref in payload.get("linked") or ():
             other = self.people.get(ref) or self.actors.get(ref)
             if other is None:
+                continue
+            if linger:
+                # Lingering Performance: the pieces run on for `linger` rounds on the one
+                # ticker, marked whose they are so a new performance can end them.
+                kept = [x for x in other.effects if x.origin == e.origin
+                        and (not source or x.source == source)]
+                for x in kept:
+                    x.duration, x.rounds_left = "rounds", linger
+                    x.payload = {**(x.payload or {}), "lingers_for": actor.ref,
+                                 "lingers_key": e.key}
+                if kept:
+                    records.append({"kind": "lingers", "ref": other.ref, "rounds": linger,
+                                    "origin": e.origin})
+                    said.append(f"{e.name} lingers on {other.name} for {linger} rounds.")
                 continue
             before = other.hp_max
             gone = other.remove_effects(
@@ -1392,7 +1492,13 @@ class Scene:
             start = payload.get("pool_start")
             spent = max(1, int(start) - (pool.current if pool else 0)) \
                 if start is not None else 1
-            rounds = int(after.get("rounds_per_spent", 1) or 1) * spent
+            # A stance with no pool counts the rounds it was held (Sympathetic Rage's
+            # rage "as with a barbarian's rage", feat loop b3: `rounds_per_held`).
+            if after.get("rounds_per_held"):
+                spent = max(1, int(getattr(self, "round", 0) or 0)
+                            - int(payload.get("began_round") or 0))
+            rounds = int(after.get("rounds_per_spent", after.get("rounds_per_held", 1))
+                         or 1) * spent
             cond = str(after["condition"])
             actor.add_condition(cond, rounds, source=f"the end of {e.name}", origin=e.origin)
             records.append({"kind": "condition", "ref": actor.ref, "condition": cond,
@@ -1542,17 +1648,70 @@ class Scene:
 
         A `light` effect moves with whoever carries it (the sunrod struck in a hand, the
         torch a tindertwig lit), so its square is the carrier's square, read live."""
+        return [(spot, r, rr, name) for spot, r, rr, name, *_ in self._lit("light")]
+
+    def _lit(self, key: str) -> list[tuple]:
+        """Every carried `light` or `darkness` payload here: (square, radius, raised ring,
+        name, bright, magic level, steps). The magic level is the casting spell's (its
+        `dispel.stamp`), None for a light no spell made — a torch, a sunrod (feat loop
+        b6-rules: "magical light only does so if of a higher spell level", CRB)."""
+        from . import dispel as dispel_mod
+
         out = []
         for ref, actor in self.actors.items():
             pos = self.positions.get(ref)
             if pos is None:
                 continue
             for e in actor.effects:
-                lit = (e.payload or {}).get("light")
+                lit = (e.payload or {}).get(key)
                 if isinstance(lit, dict):
-                    out.append((tuple(pos[:2]), int(lit.get("radius_ft") or 0),
-                                int(lit.get("raised_ft") or 0), e.name or "a light"))
+                    # Torch Handling (Dungeoneer's Handbook, feat loop b5-spells): "the
+                    # radius of normal and increased illumination shed by any torch or
+                    # mundane light source you carry increases by 10 feet" — a light an
+                    # item lit (`item:` origin), never a spell's.
+                    more = 10 if key == "light" and str(e.origin or "").startswith("item:")                         and actor.has_state(states.LIGHT_WIDER) else 0
+                    magic = int(dispel_mod.cast_of(e).get("level") or 0)                         if str(e.origin or "").startswith("spell:") else None
+                    out.append((tuple(pos[:2]), int(lit.get("radius_ft") or 0) + more,
+                                int(lit.get("raised_ft") or 0) + more,
+                                e.name or "a light", lit.get("bright") in ("yes", True),
+                                magic, int(lit.get("steps") or 1)))
         return out
+
+    def darkness_at(self, square) -> tuple[int, int]:
+        """Magical darkness over a square: (steps lowered, its spell level), (0, -1) where
+        none reaches. "This effect does not stack with itself or with any other effect that
+        creates darkness" (Umbral Spell; deeper darkness "does not stack with itself"):
+        the deepest one counts, and the highest spell level among those reaching.
+
+        With no map the scene is one room's worth of space (as `_cast_buff` reads a burst
+        with no board): every darkness carried here reaches it. Measured on the owner's
+        campaign 2026-11-27: darkness cast in a mapless scene lowered nothing."""
+        if square is None:
+            if self.has_grid:
+                return 0, -1
+            from . import dispel as dispel_mod
+
+            steps, level = 0, -1
+            for actor in self.actors.values():
+                for e in actor.effects:
+                    zone = (e.payload or {}).get("darkness")
+                    if isinstance(zone, dict):
+                        steps = max(steps, int(zone.get("steps") or 1))
+                        level = max(level, int(dispel_mod.cast_of(e).get("level") or 0))
+            return steps, level
+        here = (int(square[0]), int(square[1]))
+        steps, level = 0, -1
+        for spot, radius, _r, _n, _b, magic, n in self._lit("darkness"):
+            if gridmod.distance(spot, here) <= radius:
+                steps, level = max(steps, n), max(level, magic or 0)
+        return steps, level
+
+    def supernatural_dark(self, square) -> bool:
+        """Deeper darkness (CRB): "Areas of dim light and darkness become supernaturally
+        dark. This functions like darkness, but even creatures with darkvision cannot see
+        within it" — two steps over ground already dim or dark."""
+        steps, _ = self.darkness_at(square)
+        return steps >= 2 and self.LIGHT_LEVELS.index(self.ambient_light()) <= 1
 
     def light_at(self, square, viewer=None) -> str:
         """The light level at a square — "dark", "dim", "normal" or "bright" — as `viewer`
@@ -1567,9 +1726,19 @@ class Scene:
         color and detail under these conditions", which is this app's reading of what the
         doubling means under an unbounded sky. Darkvision is the attack's to ask
         (`Actor.concealment`), by distance.
+
+        Magical darkness (feat loop b6-rules; CRB darkness: "causes the illumination level
+        in the area to drop one step ... Nonmagical sources of light, such as torches and
+        lanterns, do not increase the light level in an area of darkness. Magical light
+        sources only increase the light level in an area if they are of a higher spell
+        level than darkness"): the ambient level lowered by its steps, and only a spell's
+        light of a higher level raises it again. Daylight's radius is bright.
         """
         levels = self.LIGHT_LEVELS
         level = levels.index(self.ambient_light())
+        dark_steps, dark_level = self.darkness_at(square)
+        if dark_steps:
+            level = max(0, level - dark_steps)
         eyes = viewer.eyes() if viewer is not None and hasattr(viewer, "eyes") else {}
         if eyes.get("low_light") and levels[level] == "dim":
             level = levels.index("normal")
@@ -1578,12 +1747,15 @@ class Scene:
         mult = 2 if eyes.get("low_light") else 1
         here = (int(square[0]), int(square[1]))
         best = level
-        for spot, radius, raised, _ in self.lights():
+        for spot, radius, raised, _, bright, magic, _n in self._lit("light"):
+            if dark_steps and (magic is None or magic <= dark_level):
+                continue
             feet = gridmod.distance(spot, here)
             if radius and feet <= radius * mult:
-                best = max(best, levels.index("normal"))
+                best = max(best, levels.index("bright" if bright else "normal"))
             elif raised and feet <= raised * mult:
-                best = max(best, min(level + 1, levels.index("normal")))
+                best = max(best, min(level + 1, levels.index("bright" if bright
+                                                             else "normal")))
         return levels[best]
 
     def sees_nothing(self, viewer, subject=None) -> bool:
@@ -1602,7 +1774,9 @@ class Scene:
             return False
         eyes = viewer.eyes() if hasattr(viewer, "eyes") else {}
         dark_ft = int(eyes.get("darkvision") or 0)
-        if not dark_ft:
+        # Feat loop b6-rules: deeper darkness's supernatural dark, where "even creatures
+        # with darkvision cannot see" (`Scene.supernatural_dark`).
+        if not dark_ft or self.supernatural_dark(self.positions.get(getattr(who, "ref", ""))):
             return True
         here = self.positions.get(getattr(viewer, "ref", ""))
         there = self.positions.get(getattr(who, "ref", ""))
@@ -1743,6 +1917,8 @@ class Scene:
             if names:
                 # Which effects went, by identity, so each record carries its origin.
                 told.extend(_ended_records(a, had))
+                # Orc Ferocity's round run out with nobody's turn to end it: the body falls.
+                told.extend(a.hp_state_records())
             pools = a.tick_pools(rounds)
             ended.extend(f"{a.name}: {pid} is ready" for pid in pools)
             told.extend({"kind": "pool_ready", "ref": a.ref, "pool": pid} for pid in pools)
@@ -1821,7 +1997,7 @@ class Scene:
             # the Constitution check that follows it rolls dice and belongs to the
             # engine (`Engine.breathe`). Surfacing resets it, because breathing is what
             # holding your breath stops being.
-            if _drowning_ground(a):
+            if _airless(a):
                 a.held_breath_rounds += rounds
             elif a.held_breath_rounds or a.drown_failures:
                 a.held_breath_rounds = 0
@@ -2259,6 +2435,8 @@ class Scene:
         for victim in self._aimed_at(ward, struck_by):
             out.extend(self._resolve_on(victim, ward, ward.spec or {},
                                         ward.save, ward.save_effect))
+            if (ward.spec or {}).get("lingers"):                 # feat loop b7-fixes
+                ward.spec.setdefault("spares", []).append(victim.ref)
         return out
 
     def _resolve_on(self, victim: Actor, ward: "Ward", spec: dict,
@@ -2377,8 +2555,11 @@ class Scene:
             made = next((m for m in self.manifests if m.id == ward.manifest_id), None)
             if made is None:
                 return []
+            # Lingering Spell's "those already in the area suffer no additional harm"
+            # (feat loop b7-fixes): the refs a lingering ward has struck, `spares`.
+            spared = set((ward.spec or {}).get("spares") or ())
             return [a for ref, a in self.actors.items()
-                    if a.hp > 0 and made in self.standing_on(ref)]
+                    if a.hp > 0 and ref not in spared and made in self.standing_on(ref)]
         found = self.actors.get(ward.owner)
         return [found] if found else []
 
@@ -2446,6 +2627,10 @@ class Scene:
             who.remove_effects(match=lambda e: any(
                 states.matches(str(t), states.SURPRISED)
                 or states.matches(str(t), states.ONE_ACTION_TURN) for t in e.tags or ()))
+        # "For the duration of the encounter" (Flaying Critical, feat loop b4): the effects
+        # tagged to end with the fight end here, the one door.
+        for who in list(self.people.values()):
+            who.remove_effects(match=lambda e: strike_feats.ENDS_WITH_FIGHT in (e.tags or ()))
         # A combat style is a fight's stance (rules/styles.py): the next fight starts in
         # none, since a style "cannot be used before combat begins".
         from . import styles as _styles
@@ -2471,7 +2656,9 @@ class Scene:
         self.move_spent = {}
         self.standard_spent = {}
         self.swung = {}
+        self.last_hit = {}
         self.swift_spent = {}
+        self.walked = {}                 # feat loop b5-core
         self.sides = {}
         # The battlefield does NOT go with the fight any more (item 28, 2026-09-19): the
         # ground belongs to the place, the party is standing on it before and after, and
@@ -2653,6 +2840,7 @@ class Scene:
         self.move_spent.pop(ref, None)
         self.standard_spent.pop(ref, None)
         self.swift_spent.pop(ref, None)
+        self.walked.pop(ref, None)       # feat loop b5-core
         self.spawn_feet.pop(ref, None)
         # Leaked by three of the four old depart doors and persisted, so a stale age was
         # waiting for whoever wore the ref next; with refs never reused it is merely
@@ -3985,7 +4173,9 @@ class Engine:
         # a 502 and the player's line popped — where this refusal gets its retry.
         needs_actor = intent.op in ("check", "save", "attack", "move", "cast",
                                     "sell", "buy", "use_item", "extinguish", "break_free",
-                                    "total_defense", "style")
+                                    "total_defense", "style",
+                                    # Feat loop b5-core:
+                                    "ready")
         if needs_actor and not self._known(intent.actor, extra):
             self._refuse_ref(intent, index, intent.actor, "actor", extra)
         # `_op_condition` lands on `to`, else the actor, else the target. `to` and the
@@ -4489,7 +4679,9 @@ class Engine:
                 why = actor.can_power_attack()
                 if why:
                     raise IntentError(f"attack: {why}", "legality", index, code="cannot_power_attack")
-            why = self._attack_choice_refusal(actor, key, intent.params)
+            why = self._attack_choice_refusal(actor, key, intent.params) \
+                or strike_feats.target_refusal(self, actor, self.scene.actors.get(
+                    (intent.targets() or [""])[0]), intent.params)      # feat loop b4
             if why:
                 raise IntentError(f"attack: {why}", "legality", index,
                                   code="cannot_choose")
@@ -4524,7 +4716,10 @@ class Engine:
                 limit = m.get("size_limit")
                 if limit is not None:
                     try:
-                        gap = SIZE_ORDER.index(defender.size) - SIZE_ORDER.index(actor.size)
+                        # Feat loop b7-scoped: the size manoeuvres treat each as
+                        # (`_maneuver_size`: Wall of Flesh, Powerful Shape).
+                        gap = SIZE_ORDER.index(self._maneuver_size(defender)) \
+                            - SIZE_ORDER.index(self._maneuver_size(actor))
                     except ValueError:
                         gap = 0
                     if gap > limit:
@@ -5033,6 +5228,10 @@ class Engine:
                 why = ""
                 if any(actor.has_state(q) for q in ends.get("holder") or ()):
                     why = f"{actor.name} has fallen"
+                # Ends when no ally holds what it needs close by (`ends_when.ally`, b3).
+                if not why and ends.get("ally") \
+                        and not feat_events.ally_holds(self, actor, ends["ally"]):
+                    why = f"{actor.name} has no one left beside them to share it"
                 mark = self.scene.actors.get(str(p.get("ends_when_ref") or ""))
                 if not why and ends.get("target") and p.get("ends_when_ref"):
                     if mark is None or any(mark.has_state(q) for q in ends["target"]):
@@ -5457,6 +5656,9 @@ class Engine:
             return [], []
         had = awareness.sneaking(actor)
         payload = {"result": int(roll.total), "at": self.scene.at,
+                   # Feat loop b5-maneuver: the d20 kept, for Stealth Synergy's "take
+                   # the highest roll" (`maneuver_feats.stealth_synergy`).
+                   "face": int(getattr(roll, "natural", 0) or 0),
                    "ends_when": dict(awareness.ENDS_ON_ATTACK),
                    # Who has already rolled against this hiding: the one it was opposed
                    # by. Everybody else here checks against the result at the end of the
@@ -6071,13 +6273,27 @@ class Engine:
                     queue.pop(0)
                     outcomes.append(limited)
                     continue
+                # Feat loop b7-moves: a walk the turn has no action for, refused before
+                # it draws an attack of opportunity (rules/feat_moves.py).
+                from . import feat_moves as _fm
+
+                walked_out = _fm.refuse_before(self, raw)
+                if walked_out is not None:
+                    queue.pop(0)
+                    outcomes.append(walked_out)
+                    continue
             # Reactions are owed by the rules, not proposed by anyone, and they happen
             # *before* the action that provoked them completes: an attack of opportunity
             # lands as the creature leaves the square, so if it drops them they never
             # arrive. The flag is what stops the spliced reaction from provoking itself
             # forever — it is stripped before anything else sees the intent.
             if not raw.pop("_reacted", False):
-                fired = self._reactions_before(raw)
+                # Feat loop b7-moves: a walk's waivers (Wand Dancer, Ride-By Attack).
+                from . import feat_moves as _fm
+
+                _fm.before(self, raw, queue)
+                # Feat loop b5-core: a readied attack goes in front with them (rules/readied.py).
+                fired = readied.before(self, raw) + self._reactions_before(raw)
                 if fired:
                     queue[0:0] = fired
                     raw["_reacted"] = True
@@ -6091,8 +6307,19 @@ class Engine:
             if not partial and not drawn:
                 draw = self._draw_before(raw)
                 if draw is not None:
-                    queue[0:0] = [draw]
+                    # Wave Strike's swift feint behind the draw (feat loop b4-maneuver).
+                    queue[0:0] = [draw] + maneuver_feats.wave_strike(self, raw, draw)
                     raw["_drawn"] = True
+                    continue
+            # Feat loop b5-core: an unloaded crossbow's reload goes in front of the shot,
+            # after any draw, paid from the turn (rules/reloading.py). Asked once per blow.
+            if not partial and not raw.get("_reload_asked"):
+                from . import reloading
+
+                raw["_reload_asked"] = True
+                load = reloading.before(self, raw)
+                if load is not None:
+                    queue[0:0] = [load]
                     continue
             # A blow one move short: the move goes in front of it as a real intent, so it
             # provokes through `_reactions_before` exactly as a declared move does, and
@@ -6101,6 +6328,14 @@ class Engine:
             # on a resume, which is the same blow part-way through its dice.
             # Whirlwind Attack: one blow at each foe in reach, each its own intent
             # (`_whirlwind_before`), or the refusal in place of the one declared.
+            # Feinting Flurry's feint, in front of the flurry it forgoes a swing of
+            # (feat loop b4-maneuver, rules/maneuver_feats.py).
+            if not partial and not raw.get("_ffeint"):
+                ahead = maneuver_feats.feint_before(self, raw)
+                if ahead:
+                    raw["_ffeint"] = True
+                    queue[0:0] = ahead
+                    continue
             if not partial and raw.get("op") == "attack" \
                     and (raw.get("params") or {}).get("whirlwind_attack"):
                 whirl = self._whirlwind_before(raw)
@@ -6136,6 +6371,9 @@ class Engine:
                 continue
             here_before = {r: a.name for r, a in self.scene.actors.items()}
             at_before = self.scene.at
+            from . import feat_moves      # feat loop b4-moves: asked before the walk writes
+
+            twice = feat_moves.moved_already(self, intent)
             try:
                 outcome = self._resolve_one(intent, partial)
             except _NeedsPlayerRoll as suspend:
@@ -6184,6 +6422,9 @@ class Engine:
             # And a coup de grâce in a fight is the whole round (`_coup_paid`).
             if intent.op == "attack":
                 self._coup_paid(intent, outcome, queue)
+                from . import reloading          # feat loop b5-core: the bolt is gone
+
+                reloading.after(self, intent, outcome)
             # The surprise round's one action, spent where a later request can see it.
             self._one_action_paid(intent, outcome)
             # What a feat lets its bearer do on the back of this (`_riders_after`,
@@ -6196,6 +6437,10 @@ class Engine:
                 queue[0:0] = more
             elif intent.op == "move":
                 queue[0:0] = self._step_up_after(intent, outcome)
+            # The moving feats' answers (feat loop b4-moves, rules/feat_moves.py).
+            moves_more, moves_said = feat_moves.after(self, intent, outcome, twice)
+            queue[0:0] = moves_more
+            rider_said = list(rider_said) + moves_said
             # The deeds this act holds, read off its own records against the snapshot,
             # and carried on its outcome for the history line. Every outcome is read, not
             # only the player's: a death the player's blow caused can land in anybody's
@@ -6267,7 +6512,9 @@ class Engine:
             if intent.op == "attack" and outcome.status == "resolved":
                 queue[0:0] = self._retorts(outcome) + self._panther_retort(intent)
             if intent.op == "move" and outcome.status == "resolved":
-                queue[0:0] = self._reactions_on_arrival(outcome)
+                queue[0:0] = self._reactions_on_arrival(outcome) + readied.on_arrival(
+                    self, outcome)
+                outcomes.extend(self._linger_entered(intent.actor))   # feat loop b7-fixes
             # A feint that drew a guard opens the foe to a partner's swing (Improved Feint
             # Partner, `_reactions_after_feint`): next in the queue, as the arrival's is.
             if intent.op == "check" and outcome.status == "resolved":
@@ -6522,11 +6769,19 @@ class Engine:
         if raw.get("op") == "attack" and (raw.get("params") or {}).get("manoeuvre"):
             return self._provoked_by_maneuver(raw)
         if raw.get("op") == "attack":
-            return self._bodyguards(raw)
+            # Feat loop b5-core: a ranged attack or a whip's lash provokes (rules/shooting.py).
+            from . import shooting
+
+            return shooting.provoked(self, raw) + self._bodyguards(raw) \
+                + self._provoked_by_unarmed(raw) + self._gambit_provokes(raw)
         if raw.get("op") == "cast":
             return self._provoked_by_casting(raw)
         if raw.get("op") == "use_item":
             return self._provoked_by_drinking(raw)
+        if raw.get("op") == "condition":       # feat loop b7-moves: standing up provokes
+            from . import feat_moves as _fm
+
+            return _fm.provoked_by_standing(self, raw)
         if raw.get("op") != "move":
             return []
 
@@ -6544,6 +6799,41 @@ class Engine:
             skilluses.spend_tumble(mover)    # a tumble covers the one move it was rolled for
         return self._swings_at(ref, fired, why="movement")
 
+    PAIRED = "teamwork.paired-opportunists"
+
+    def _paired_partners(self, ref: str, fired: list) -> list:
+        """Paired Opportunists (APG): "Enemies that provoke attacks of opportunity from your
+        ally also provoke attacks of opportunity from you so long as you threaten them
+        (even if the situation or an ability would normally deny you the attack of
+        opportunity). This does not allow you to take more than one attack of opportunity
+        against a creature for a given action." Each watcher owed a swing who holds the
+        feat lends it to every partner of its side holding it too who threatens the
+        provoker and is not already owed one for this action. Before (feat loop b6): who
+        was owed a swing was asked of each watcher alone (`rules/reactions.py`)."""
+        if not self.scene.has_grid or ref not in self.scene.positions:
+            return fired
+        from .position import _same_side
+
+        owed = {w for w, _r in fired}
+        lenders = [w for w in owed if (self.scene.actors.get(w) is not None
+                                       and self.scene.actors[w].has_state(self.PAIRED))]
+        if not lenders:
+            return fired
+        provoker = self.scene.actors.get(ref)
+        body = (provoker.size if provoker is not None else None) or "medium"
+        squares = gridmod.footprint(tuple(self.scene.positions[ref][:2]), body)
+        more = []
+        for pref, partner in self.scene.actors.items():
+            if pref in owed or pref == ref or partner.is_down \
+                    or not partner.has_state(self.PAIRED) \
+                    or not any(_same_side(self.scene, pref, w) for w in lenders) \
+                    or not reactions.reactions_for(partner) \
+                    or not any(reactions.threatens(self.scene, pref, q, body) for q in squares):
+                continue
+            more.append((pref, reactions.attack_of_opportunity(partner)))
+            owed.add(pref)
+        return fired + more
+
     def _swings_at(self, ref: str, fired, why: str = "") -> list[dict]:
         """The reaction intents owed to `ref` by these (watcher, reaction) pairs, each
         off its watcher's allowance (`_spend_reaction`).
@@ -6552,6 +6842,7 @@ class Engine:
         spliced swing as `provoked_by` (engine-written, never parsed), which the AC it is
         rolled against asks — Mobility's +4 (`Actor.ac_modifiers`)."""
         out: list[dict] = []
+        fired = self._paired_partners(ref, list(fired))       # feat loop b7-scoped
         for watcher, reaction in fired:
             if not self._spend_reaction(watcher, reaction.budget):
                 continue
@@ -6626,6 +6917,46 @@ class Engine:
         return self._swings_at(ref, reactions.provoked_by_entering(
             self.scene, ref, tuple(effect["from"]), tuple(effect["to"])), why="movement")
 
+    # Feat loop b6-partials: a creature that may not attack one other — Friend to Animals'
+    # "Animals who fail the save cannot attack you unless you attack them or one of their
+    # allies first", Invoke Primal Instinct's contempt ("ignoring you unless you attack
+    # them"). The held creature carries `attack.withheld.<ref>` (a class ability's effect,
+    # `$user` written as the user's ref); one tag per protected creature, asked by prefix.
+    WITHHELD = "attack.withheld"
+
+    def _withheld_refusal(self, intent: Intent, actor: Actor, defender: Actor):
+        """Lift what this attack breaks, then refuse the attack a withheld creature makes.
+
+        An attack BY the protected creature on the held one, or on one of its allies, ends
+        the hold on every such creature (the book's "unless you attack them or one of
+        their allies first"). An attack by the held creature on the one it is held from is
+        refused with the reason; a reaction is not exempt, since it is an attack."""
+        from .reactions import _allied
+
+        mark = f"{self.WITHHELD}.{actor.ref}"
+        for ref, other in self.scene.actors.items():
+            if other.has_state(mark) and (ref == defender.ref
+                                          or _allied(self.scene, ref, defender.ref)):
+                other.remove_effects(match=lambda e: mark in (e.tags or ()))
+        if actor.has_state(f"{self.WITHHELD}.{defender.ref}"):
+            return self._refuse(intent, f"{actor.name} will not attack {defender.name}: "
+                                        f"it holds back until {defender.name} attacks "
+                                        f"first.", code="attack_withheld")
+        return None
+
+    def _provoked_by_unarmed(self, raw: dict) -> list[dict]:
+        """Feat loop b6-partials. CRB, Unarmed Attacks: "Attacking unarmed provokes an
+        attack of opportunity from the character you attack, provided she is armed" —
+        waived by Improved Unarmed Strike (`reactions.fights_unarmed` asks who is armed).
+        A swing made as a reaction provokes nothing."""
+        params = raw.get("params") or {}
+        target = raw.get("target")
+        target_ref = (target[0] if target else None) if isinstance(target, list) else target
+        if params.get("reaction") or not target_ref or not raw.get("actor"):
+            return []
+        return self._swings_at(str(raw["actor"]), reactions.provoked_by_unarmed(
+            self.scene, str(raw["actor"]), str(target_ref), params.get("weapon")))
+
     def _provoked_by_maneuver(self, raw: dict) -> list[dict]:
         """The attack of opportunity a combat manoeuvre owes its target, unless the
         attacker holds the Improved feat (`reactions.provoked_by_maneuver` says who).
@@ -6655,6 +6986,9 @@ class Engine:
         actor = self.scene.actors.get(actor_ref or "")
         if actor is None or not target_ref:
             return []
+        if self._janni_follow(actor, self.scene.actors.get(str(target_ref)),
+                              str(params.get("manoeuvre") or "")):
+            return []                   # Janni Tempest: "You do not provoke" (b7-scoped)
         # Keeping a hold or breaking one provokes nothing: only starting a grapple does
         # ("this does not provoke an attack of opportunity", CRB p.200, of the escape; the
         # maintaining check is the same standard action and the book gives it no swing).
@@ -6663,8 +6997,8 @@ class Engine:
                 self._holds(actor, target_actor) or self._holds(target_actor, actor)):
             return []
         out: list[dict] = []
-        for watcher, reaction in reactions.provoked_by_maneuver(
-                self.scene, actor_ref, target_ref, str(params["manoeuvre"])):
+        for watcher, reaction in self._paired_partners(actor_ref, reactions.provoked_by_maneuver(
+                self.scene, actor_ref, target_ref, str(params["manoeuvre"]))):
             if not self._spend_reaction(watcher, reaction.budget):
                 continue
             out.append({
@@ -7000,6 +7334,52 @@ class Engine:
                                        "action. A move is still theirs to take."),
                             code="standard_spent")
 
+    def _spend_ability_action(self, intent: Intent, actor, action: str, what: str,
+                              armed: bool = False) -> "Outcome | None":
+        """Spend a class ability's (or an activated feat's) declared action from the
+        turn's budget, or refuse it with the reason. Feat loop b4 (b4-moves): the
+        executor recorded `action` and spent nothing — Smite Evil, Channel Smite,
+        Bewildering Koan and Crusader's Fist, each "as a swift action", were used twice in
+        one turn and the swift record (`Scene.swift_spent`) never moved. Out of a fight
+        nothing is counted (`_swift_turn`'s rule). A move action may be paid with the
+        turn's standard (CRB, Action Types: "You can take a move action in place of a
+        standard action"); a full-round action needs both untouched."""
+        sc = self.scene
+        if not sc.in_encounter or intent.params.get("reaction"):
+            return None
+        act = str(action or "standard").lower()
+        if act in ("swift", "immediate"):
+            why = self._spend_swift(actor, act == "immediate", what)
+            return self._refuse(intent, why, code="swift_spent") if why else None
+        rnd, ref = sc.round, actor.ref
+        moved = sc.move_spent.get(ref) == rnd
+        stood = sc.standard_spent.get(ref) == rnd
+        if act == "move":
+            if not moved:
+                sc.move_spent[ref] = rnd
+            elif not stood:
+                sc.standard_spent[ref] = rnd
+            else:
+                return self._refuse(intent, f"{actor.name} has already used this turn's "
+                                            f"standard and move actions, and {what} is a "
+                                            f"move action.", code="standard_spent")
+            return None
+        if act in ("standard", "full-round", "full round"):
+            if act != "standard":
+                why = self._coup_round_spent(actor, what, "Nothing is spent.")
+                if why:
+                    return self._refuse(intent, why, code="standard_spent")
+            elif stood:
+                return self._standard_spent_refusal(intent, actor)
+            if armed:
+                # A `charge` arms the blow the action is made of (Crushing Blow's "a
+                # Stunning Fist attempt as a full-round action"): the blow pays, not this.
+                return None
+            if act != "standard":
+                sc.move_spent[ref] = rnd
+            sc.standard_spent[ref] = rnd
+        return None
+
     COUP_UNPROVOKING = "coup_de_grace.unprovoking"      # Slaying Sprint's tag
     # --- the swift and immediate action (feat loop b2, 2026-11-22) -------------------
     #
@@ -7177,7 +7557,12 @@ class Engine:
         mover_actor = self.scene.actors.get(mover)
         # Step Up's price (`_step_up_after`): "you cannot take a 5-foot step during your
         # next turn" — a walk of one square is a move action then.
-        if int(feet) <= gridmod.SQUARE_FT and not (
+        # Feat loop b7-moves: a 5-foot crawl is a move action, not a step (CRB, Crawl).
+        from . import feat_moves as _fm
+
+        crawled = (mover_actor is not None and _fm.crawling(mover_actor)
+                   and not _fm.crawl_steps(mover_actor))
+        if int(feet) <= gridmod.SQUARE_FT and not crawled and not (
                 mover_actor is not None and mover_actor.has_state("movement.stepped")):
             return
         self._one_blow_left(mover, queue)
@@ -7188,7 +7573,14 @@ class Engine:
         behind it is marked (`after_coup`) and refused in words — the `after_close` shape."""
         whole = intent.params.get("coup_de_grace") or (
             intent.params.get("charged") is not None
-            and (intent.params.get("charge") or intent.params.get("spring_attack")))
+            and (intent.params.get("charge") or intent.params.get("spring_attack"))) \
+            or strike_feats.whole_round(intent.params)          # feat loop b4
+        if not whole and intent.params.get("thrown"):           # feat loop b7-moves
+            from . import feat_moves as _fm
+
+            thrower = self.scene.actors.get(intent.actor or "")
+            whole = bool(thrower is not None and _fm.whole_round_throw(
+                thrower, thrower.weapon(intent.params.get("weapon") or None), intent.params))
         if not self.scene.in_encounter or outcome.status != "resolved" \
                 or not whole or intent.params.get("reaction"):
             return
@@ -7366,6 +7758,22 @@ class Engine:
             origin=str(held.origin or "rule:held-save"),
             origin_name=source))
 
+    def trick_turn(self, ref: str) -> Resolution | None:
+        """A creature hampered by a dirty trick shakes it off as its turn begins (feat
+        loop b7-scoped) — APG: "Removing the condition requires the target to spend a move
+        action"; Dirty Trick Master's worsened one a standard (`_shake_off_trick`). Owner
+        call, taking the book as written: a creature that can act always spends the action
+        on it, as a table's GM would; the rest of its turn is planned after. None for the
+        player (the bar's Shake off), or when no trick holds it, or it cannot act."""
+        actor = self.scene.actors.get(ref)
+        if actor is None or actor.is_pc or actor.is_down or not self.dirty_tricks(actor) \
+                or actor.blocking_key("escape"):
+            return None
+        return self.run(self.validate([{
+            "op": "escape", "actor": ref, "visibility": "hidden",
+            "params": {"how": "trick"},
+            "because": f"{actor.name} shakes off the dirty trick"}], origin=self.DIRTY_TRICK))
+
     def grapple_turn(self, ref: str) -> Resolution | None:
         """A creature's turn while it holds somebody: the maintaining check, as its
         standard action (CRB p.200), through the one manoeuvre door — so its dice, its
@@ -7529,6 +7937,9 @@ class Engine:
             out["effects"].append({"ref": defender.ref, "kind": "condition",
                                    "condition": "pinned", "from": "grapple", "by": actor.ref})
             out["tells"].append(f"{actor.name} pins {defender.name}.")
+            for piece in strike_feats.stunning_pin(self, actor, defender):   # feat loop b4
+                out["effects"].append(piece["effect"])
+                out["tells"].append(piece["tell"])
         if not actor.has_state("state.exposed.pinning"):
             actor.apply_effect(ActiveEffect(
                 name="pinning", kind="situation", key="pinning",
@@ -7702,19 +8113,30 @@ class Engine:
         dc = int(held.payload["ends_when"]["escape"].get("dc") or 0)
         cmb = list(actor.cmb_modifiers("escape"))
         art = list(actor.skill_modifiers("escape artist", ctx={"maneuver": "escape"}))
+        # Feat loop b5-maneuver: a hold broken by a Strength check at its own DC in place
+        # of the manoeuvre (`escape.str_dc`): Fury's Snare's "a DC 10 Strength check or a
+        # DC 15 Escape Artist check" — the better chance of the two is taken.
+        str_dc = held.payload["ends_when"]["escape"].get("str_dc")
+        cmb_dc, cmb_word = dc, "Combat manoeuvre"
+        if str_dc is not None:
+            cmb, cmb_dc, cmb_word = (list(actor.ability_check_modifiers("str")),
+                                     int(str_dc), "Strength check")
         how = str(how or "").strip().lower()
         if how not in ("cmb", "escape artist"):
-            how = ("escape artist" if sum(m.value for m in art) > sum(m.value for m in cmb)
-                   else "cmb")
+            how = ("escape artist" if sum(m.value for m in art) - dc
+                   > sum(m.value for m in cmb) - cmb_dc else "cmb")
+        if how == "cmb":
+            dc = cmb_dc
         what = str(held.source or held.name or held.key)
         what = what[4:] if what.startswith("the ") else what
         roll = self._roll_or_suspend(intent, actor, art if how == "escape artist" else cmb,
-                                     f"{'Escape Artist' if how == 'escape artist' else 'Combat manoeuvre'}"
+                                     f"{'Escape Artist' if how == 'escape artist' else cmb_word}"
                                      f" to break free of the {what}", dc, partial)
-        made = d20_succeeds(roll, dc) if how == "cmb" else roll.total >= dc
+        made = d20_succeeds(roll, dc) if how == "cmb" and str_dc is None else roll.total >= dc
         self._judge(roll, made)
-        said = (f"{'Escape Artist' if how == 'escape artist' else 'CMB'} {roll.total} "
-                f"against DC {dc}")
+        word = "Escape Artist" if how == "escape artist" else (
+            "Strength" if str_dc is not None else "CMB")
+        said = f"{word} {roll.total} against DC {dc}"
         if made:
             actor.remove_effects(match=lambda e: e is held)
         return Outcome(intent_id=intent.id, op=intent.op, rolls=[roll],
@@ -7765,12 +8187,64 @@ class Engine:
             out.effects[:0] = posted[0].effects
         return out
 
+    # The provenance a dirty trick's condition carries (`_outcome_trick`).
+    DIRTY_TRICK = "rule:dirty-trick"
+
+    @classmethod
+    def dirty_tricks(cls, actor: Actor) -> list:
+        """The dirty tricks' conditions on this creature, by their stamp (the table's
+        Shake off asks it too, play/views.py)."""
+        return [e for e in actor.effects if e.kind == "condition" and e.rounds_left
+                and e.origin == cls.DIRTY_TRICK]
+
+    @classmethod
+    def trick_action(cls, actor: Actor) -> str:
+        """The action shaking off this creature's worst dirty trick costs, or "" (none)."""
+        tricks = cls.dirty_tricks(actor)
+        if not tricks:
+            return ""
+        return "standard" if any((e.payload or {}).get("worsened") for e in tricks) else "move"
+
+    def _shake_off_trick(self, intent: Intent, actor: Actor) -> "Outcome | None":
+        """A dirty trick's condition removed by the one it hampers (feat loop b7-scoped),
+        through the `escape` door the reader already has, so no reader route was added.
+
+        APG, Dirty Trick: "Removing the condition requires the target to spend a move
+        action." Dirty Trick Master's worsened condition lasts "until the opponent uses a
+        standard action to remove the condition"; Improved Underhanded Teamwork: "If the
+        foe uses an action to remove the first condition, it also removes the condition
+        imposed by your immediate action" (`payload.rides_with`). The worst is shaken off
+        first — a worsened one, then the longest. None when no trick hampers them."""
+        tricks = self.dirty_tricks(actor)
+        if not tricks:
+            return None
+        first = max(tricks, key=lambda e: (bool((e.payload or {}).get("worsened")),
+                                           int(e.rounds_left or 0)))
+        action = self.trick_action(actor)
+        late = self._spend_ability_action(intent, actor, action, "shaking off a dirty trick")
+        if late is not None:
+            return late
+        gone = actor.remove_effects(match=lambda e: e is first or (
+            any(e is t for t in tricks) and (e.payload or {}).get("rides_with") == first.key))
+        names = [str(e.key) for e in gone]
+        return Outcome(
+            intent_id=intent.id, op="escape", verdict="success",
+            effects=[{"ref": actor.ref, "kind": "condition_removed", "conditions": names,
+                      "origin": "rule:dirty-trick", "action": action}],
+            tell=f"{actor.name} spends a {action} action shaking off the dirty trick: no "
+                 f"longer {_and_list(names)}.", because=intent.because)
+
     def _op_escape(self, intent: Intent, partial: dict) -> Outcome:
         """`escape`: the held creature breaks the grapple holding it (`_escape_from`)."""
         actor = self.scene.actors.get(intent.actor or "") or self.scene.pc()
         if actor is None:
             return self._refuse(intent, "There is nobody here to break free.",
                                 code="not_grappled")
+        if str(intent.params.get("how") or "") == "trick":
+            # The bar's Shake off (feat loop b7-scoped): the trick, even while held.
+            shaken = self._shake_off_trick(intent, actor)
+            if shaken is not None:
+                return shaken
         holder = self._grappler_of(actor)
         wanted = self.scene.actors.get(str(intent.target or "")) if intent.target else None
         if wanted is not None and self._holds(wanted, actor):
@@ -7780,6 +8254,10 @@ class Engine:
             if stuck is not None:
                 return self._escape_spell_hold(intent, actor, stuck, partial,
                                                str(intent.params.get("how") or ""))
+            # A dirty trick's condition, shaken off (feat loop b7-scoped, `_shake_off_trick`).
+            shaken = self._shake_off_trick(intent, actor)
+            if shaken is not None:
+                return shaken
             # Held by the watch, not by a grapple (rules/trial.py): out of the cell, or out
             # of the escort's hands on the walk to the gallows.
             from . import trial as trial_mod
@@ -7819,8 +8297,21 @@ class Engine:
         if any(e.get("kind") == "battle_joined" for e in outcome.effects or ()):
             return None
         actor = self.scene.actors.get(intent.actor)
-        if actor is None or not actor.has_state("state.impaired.disabled") \
+        from .sheet import FIGHTING_ON, FIGHTS_STRAINED_BY_TWO, FIGHTS_UNSTRAINED
+
+        if actor is None or not (actor.has_state("state.impaired.disabled")
+                                 or actor.has_state(FIGHTING_ON)) \
                 or actor.is_down or actor.hp > 0:
+            return None
+        # Deathless Master (UC): "When you are at 0 or fewer hit points, you do not lose 1
+        # hit point when you take an action"; Deathless Initiate: the point only "if you
+        # take a move and a standard action or a full-round action while you are at 0 or
+        # fewer hit points" (feat loop b4-other, the documents' tags).
+        if actor.has_state(FIGHTS_UNSTRAINED):
+            return None
+        if actor.has_state(FIGHTS_STRAINED_BY_TWO) \
+                and not intent.params.get("full_attack") \
+                and self.scene.move_spent.get(actor.ref) != self.scene.round:
             return None
         from . import names as names_mod
 
@@ -7888,18 +8379,27 @@ class Engine:
         if before is not None:
             taken = int(before) - self._wounds_left(actor)
             if taken > 0:
-                situations.append(("damaged", 10 + taken + level,
-                                   f"struck for {taken} while casting"))
+                # Feat loop b6-rules: Disrupting Shot's +4 (rules/readied.py DISRUPTING).
+                # shortcut: asked as "struck, and a disrupting shooter's readied shot was
+                # among the blows", not of that one shot's hit; upgrade when the readied
+                # blows report back which of them landed.
+                shot = self.scene.actors.get(str(intent.params.get("disrupting_shot") or ""))
+                situations.append(("damaged", 10 + taken + level + (4 if shot else 0),
+                                   f"struck for {taken} while casting"
+                                   + (f" ({shot.name}'s Disrupting Shot)" if shot else "")))
         if bool(intent.params.get("defensively")):
             # Disruptive (CRB): "The DC to cast spells defensively increases by +4 for all
             # enemies that are within your threatened area ... only if you are aware of
             # the enemy's location and are capable of taking an attack of opportunity"
             # (feat loop b2) — `_disrupted_by`.
             near = self._disrupted_by(actor)
-            situations.append(("defensively", 15 + 2 * level + (4 if near else 0),
+            raised = (2 if near is not None and self._shielded_from(actor, near) else 4) \
+                if near is not None else 0
+            situations.append(("defensively", 15 + 2 * level + raised,
                                "casting defensively"
-                               + (f" within {near.name}'s reach (Disruptive)" if near
-                                  else "")))
+                               + (f" within {near.name}'s reach (Disruptive"
+                                  + (", halved by a shielding ally" if raised == 2 else "")
+                                  + ")" if near else "")))
         if actor.has_state("state.held.grappled") or actor.has_state("state.held.pinned"):
             holder = self._grappler_of(actor)
             if holder is not None:
@@ -7915,12 +8415,24 @@ class Engine:
             situations.append(("disrupted",
                                int((disrupted.payload or {}).get("dc", 10)) + level,
                                f"under {disrupted.source or 'a disruptive spell'}"))
+        # Tenebrous Spell: "Casting a tenebrous spell in bright light is difficult, and
+        # requires a concentration check (DC 15 + twice the tenebrous spell's effective
+        # spell level)" — the slot it fills.
+        if metamagic.flag(spell, "tenebrous") and self._caster_light(actor) == "bright":
+            slot = level + metamagic.levels(actor, metamagic.chosen(intent.params), spell)
+            situations.append(("bright_light", 15 + 2 * slot,
+                               "casting a tenebrous spell in bright light"))
         situations = self._distracted(actor, situations)
         ctx_of = casting.spell_context(spell, adjacent_allies=self._adjacent_allies(actor))
         for kind, dc, why in situations:
-            roll = self.dice.d20(actor.concentration_modifiers({**ctx_of, "casting": kind}),
-                                 label=f"Concentration ({why}, DC {dc})",
-                                 visibility="player" if actor.is_pc else "hidden")
+            cmods = actor.concentration_modifiers({**ctx_of, "casting": kind})
+            # Perfect Center (b5-other): taken 10 when 10 holds it, for the player too —
+            # this check never stops for the popup.
+            roll = self._take_ten(actor, "concentration", cmods, dc,
+                                  f"Concentration ({why}, DC {dc})")
+            if roll is None:
+                roll = self.dice.d20(cmods, label=f"Concentration ({why}, DC {dc})",
+                                     visibility="player" if actor.is_pc else "hidden")
             state["rolls"].append(roll.as_dict())
             if roll.total >= dc:
                 state["tells"].append(
@@ -8183,6 +8695,24 @@ class Engine:
     # Disruptive's tag (its feat document, feat loop b2).
     DISRUPTS_DEFENSIVE_CASTING = "reactions.disrupts.casting-defensively"
 
+    def _shielded_from(self, caster, foe) -> bool:
+        """Shielded Caster (UM): "If an enemy threatening you both has the Disruptive feat
+        or another ability that increases concentration check DCs, that increase is
+        halved" — the caster holding the feat, an adjacent ally holding it too, and the
+        foe threatening that ally's square as well (feat loop b7-small); the feat's
+        document tag, `casting.shielded`."""
+        def holds(who):
+            return who.has_state("casting.shielded")
+
+        if not holds(caster):
+            return False
+        for ally in self._adjacent_allies(caster):
+            spot = self.scene.positions.get(ally.ref)
+            if holds(ally) and spot is not None and reactions.threatens(
+                    self.scene, foe.ref, tuple(spot[:2])):
+                return True
+        return False
+
     def _disrupted_by(self, caster) -> "Actor | None":
         """The first foe holding Disruptive who threatens this caster's square, knows where
         the caster is (`awareness.locates`) and still has an attack of opportunity this
@@ -8262,6 +8792,8 @@ class Engine:
                 out.about = _about_refs(intent, self.scene)
             if intent.op == "cast" and isinstance(out, Outcome) and out.status == "resolved":
                 self._identify_casting(intent, out)
+                self._bloodstrike(intent, out)
+                self._echo_left(intent, out)
             return out
         finally:
             if m is not None:
@@ -8287,7 +8819,105 @@ class Engine:
         if record:
             out.effects += [record]      # the outcome's record, as `done.effects +=` above
 
+    def _caster_light(self, actor: Actor) -> str:
+        """The light where this creature stands — "dark", "dim", "normal" or "bright" —
+        as the place is lit, whoever looks (`Scene.light_at` with no viewer)."""
+        pos = (self.scene.positions or {}).get(actor.ref)
+        return self.scene.light_at(tuple(pos[:2]) if pos else None)
+
+    def _spend_echo(self, actor: Actor, spell) -> dict:
+
+        """The echo an Echoing Spell left (`casting.echo_tag`) spent for this casting,
+        through the applicator: remove the effect and the second casting is gone."""
+        gone = actor.remove_effects(
+            match=lambda e: casting.echo_tag(spell.id) in (e.tags or ()))
+        return {"ok": bool(gone)}
+
+    def _echo_left(self, intent: Intent, out) -> None:
+        """An echoing cast resolved: the spell stays in memory for one more casting today
+        (UM, Echoing Spell), an effect on the caster a night's sleep ends."""
+        from .activeeffect import ActiveEffect
+
+        cast = next((e for e in out.effects or () if isinstance(e, dict)
+                     and e.get("kind") == "cast" and e.get("spell")), None)
+        caster = self.scene.actors.get(intent.actor or "")
+        if cast is None or caster is None or "echoing-spell" not in [
+                metamagic.base_id(m) for m in metamagic.chosen(intent.params)]:
+            return
+        try:
+            spell = spells_mod.get(str(cast["spell"]))
+        except KeyError:
+            return
+        # A condition only so the night's sweep reaches it (`Actor.clear_states` asks
+        # conditions): "during that day".
+        caster.apply_effect(ActiveEffect(
+            name=f"Echo of {spell.name}", kind="condition", key="echoing",
+            source="Echoing Spell",
+
+            origin="feat:echoing-spell", duration="until-dismissed",
+            tags=(casting.echo_tag(spell.id), "recovery.rest")))
+        out.tell = (f"{out.tell} {spell.name} echoes in {caster.name}'s memory: it can be "
+                    f"cast once more today without a slot.").strip()
+        out.effects += [
+            {"kind": "echo", "ref": caster.ref, "spell": spell.id,
+             "origin": "feat:echoing-spell"}]
+
+    def _bloodstrike(self, intent: Intent, out) -> None:
+
+        """Sorcerous Bloodstrike (UM p.156, aonprd 2026-11-26): "Once per day, as an
+        immediate action upon reducing a creature to 0 or fewer hit points with one of
+        your sorcerer spells, you can regain one usage of a sorcerer bloodline power that
+        has a limited number of uses per day. The slain creature must have at least half as
+        many Hit Dice as your sorcerer level. You cannot use this feat to gain another
+        usage of a bloodline power that you have not yet used today."
+
+        Taken whenever it can be (owner call, b3-arcane: nobody declines a free use back):
+        the power regained is the most spent of the bloodline's daily pools, the immediate
+        action spent through the one swift door, the feat's own once-a-day pool spent, and
+        both told. A heritage power (Eldritch Heritage) is not a sorcerer's bloodline power.
+        """
+        from . import class_abilities as ca, grantedpowers, resources
+
+        caster = self.scene.actors.get(intent.actor or "")
+        if caster is None or ca.class_of(caster) != "sorcerer" \
+                or not caster.has_state("power.bloodline.regain-on-kill"):
+            return
+
+        felled = [f for f in out.effects or () if isinstance(f, dict)
+                  and f.get("kind") == "damage" and f.get("ref") != caster.ref
+                  and f.get("hp_after") is not None and int(f["hp_after"]) <= 0
+                  and f.get("ref") in self.scene.actors
+                  and 2 * ca.hit_dice_of(self.scene.actors[f["ref"]]) >= int(caster.level)]
+        if not felled:
+            return
+        spent = []
+        for row in grantedpowers.had(caster):
+            if row["kind"] != "bloodline" or "Eldritch Heritage" in row["label"]:
+                continue
+            pid = str(row["power"].get("key") or "").strip().lower()
+            pool = caster.pool(pid) if isinstance(row["power"].get("pool"), dict) else None
+            if pool is not None and pool.current < pool.maximum:
+                spent.append((pool.maximum - pool.current, pid, row["power"]))
+        if not spent:
+            return
+        daily = resources.define(caster, {"id": "sorcerous-bloodstrike", "max": "1",
+                                          "refresh": "rest.night",
+                                          "source": "Sorcerous Bloodstrike"})
+        if daily.current < 1 or self._spend_swift(caster, immediate=True,
+                                                   what="Sorcerous Bloodstrike"):
+            return
+        _gap, pid, power = max(spent, key=lambda t: t[0])
+        caster.spend_pool("sorcerous-bloodstrike")
+        caster.gain_pool(pid, 1, source="Sorcerous Bloodstrike")
+        name = str(power.get("name") or pid)
+        out.tell = (f"{out.tell} {caster.name} draws on the kill (Sorcerous Bloodstrike): "
+                    f"one use of {name} comes back.").strip()
+        out.effects += [
+            {"kind": "resource", "ref": caster.ref, "pool": pid, "regained": 1,
+             "origin": "feat:sorcerous-bloodstrike"}]
+
     def _articled(self, outcome):
+
         """A tell names every person by a label with its article (`names.with_articles`).
 
         Measured live 2026-09-29: "You leave man mid-sentence" — a person the prose had
@@ -8906,7 +9536,9 @@ class Engine:
                            tell=f"The door of {house.name} is already open to you.",
                            because=intent.because)
         if how == "force":
-            mods = [Modifier(pc.ability_mod("str"), "Strength")]
+            # The plain Strength check, through the funnel and against a door (feat loop
+            # b5-spells: Smash's "+5 bonus on Strength checks made to ... break open doors").
+            mods = list(pc.ability_check_modifiers("str", {"against": "door"}))
             dc, label = self.DOOR_BREAK_DC, f"Strength check — breaking down the door of {house.name}"
         else:
             try:
@@ -9281,9 +9913,16 @@ class Engine:
         if ability:
             mods = actor.ability_check_modifiers(ability)
         else:
+            # Who the check is made at rides the context (feat loop b3: Divine
+            # Denouncer's checks "involving any divine spellcaster"), as a blow's does.
+            ctx = self._skill_use_ctx(intent, skill)
+            aimed = self.scene.actors.get(str(intent.target or ""))
+            if aimed is not None and aimed is not actor:
+                ctx = {**(ctx or {}), "target_actor": aimed}
             mods, refused = self._skill_mods_or_refusal(
                 intent, actor, skill, opposed=bool(intent.params.get("opposed_by")),
-                ctx=self._skill_use_ctx(intent, skill))
+                ctx=ctx)
+
             if refused is not None:
                 return refused
         for (named_skill, flag), resolve in skilluses.OWN_DOORS.items():
@@ -9484,6 +10123,8 @@ class Engine:
         swayed = None if heard is not None else self._sway_subject(intent, skill)
         if swayed is not None and (refusal := self._sway_refusal(intent, actor, swayed, skill)):
             return refusal
+        if swayed is not None and skill == "diplomacy":
+            mods = self._blood_ties(actor, swayed, mods)
         # Intimidate in a fight at one on a side is Demoralize (`_sway`): its own roll.
         if swayed is not None and skill == "intimidate" and self.scene.in_encounter and any(
                 swayed.ref in refs for refs in (self.scene.sides or {}).values()):
@@ -9547,6 +10188,8 @@ class Engine:
             dc_shown=not opposed,
             kind=(f"ability.{ability}" if ability else f"skill.{str(skill).lower()}"),
         )
+        if str(skill).lower() == "stealth" and helped is None:
+            roll = maneuver_feats.stealth_synergy(self, actor, roll)    # feat loop b5
 
         margin = roll.total - resolved_dc.final
         verdict = "success" if margin >= 0 else "failure"
@@ -9702,6 +10345,10 @@ class Engine:
         use = next((flag for (named, flag) in skilluses.OWN_DOORS
                     if named == said and intent.params.get(flag)), "")
         opposed = intent.params.get("opposed_by")
+        # Feat loop b7-small: a magic item's properties studied (`skilluses.identify_item`),
+        # Elven Spirit's "Spellcraft checks made to identify the properties of magic items".
+        if not use and said == "spellcraft" and intent.params.get("item"):
+            use = "identify-item"
         if not use and said == "bluff":
             if intent.params.get("diversion"):
                 use = "diversion"
@@ -9732,7 +10379,10 @@ class Engine:
         # is right (1e knowledge checks are trained-only); the crash is not. Nothing is
         # rolled, the player is told why, and the turn survives.
         try:
-            return actor.skill_modifiers(skill, opposed=opposed, ctx=ctx), None
+            mods = actor.skill_modifiers(skill, opposed=opposed, ctx=ctx)
+            if not opposed and intent.actor == actor.ref:
+                mods = mods + self._ensemble_aid(actor, str(skill))
+            return mods, None
         except IllegalSheet as exc:
             return [], Outcome(intent_id=intent.id, op="check", effects=[],
                                tell=f"{exc}. Nothing is rolled.", because=intent.because)
@@ -10052,7 +10702,41 @@ class Engine:
                   f"hear it again. Come back tomorrow, or find another way."),
             because=intent.because)
 
+    # Blood Ties (Gnomes of Golarion p.30, aonprd 2026-11-26): "When attempting a Diplomacy
+    # check to influence a creature with a plausible connection to your sorcerous
+    # bloodline, you may instead make a Bluff check. For example, a gnome sorcerer with the
+    # draconic bloodline may use this feat against dragons and their kin, but no other
+    # creatures." The book names only the draconic case; the rest is this app's reading of
+    # "plausible" (owner call, b3-arcane), by the creature's own type or subtype tags. The
+    # arcane and destined bloodlines name no kind of creature and reach nobody.
+    BLOOD_KIN: dict[str, tuple[str, ...]] = {
+        "draconic": ("type.dragon",), "abyssal": ("subtype.demon",),
+        "infernal": ("subtype.devil",), "fey": ("type.fey",), "undead": ("type.undead",),
+        "aberrant": ("type.aberration",),
+        "celestial": ("subtype.angel", "subtype.archon", "subtype.azata",
+                      "subtype.agathion"),
+        "elemental": ("subtype.$element",),
+    }
+
+    def _blood_ties(self, actor, target, mods: list) -> list:
+        """Diplomacy's terms, or the bearer's Bluff in their place when Blood Ties reaches
+        this creature and the Bluff is the better (the feat's "may": taken when it helps)."""
+        from . import classes as classes_mod
+
+        if not actor.has_state("skill.bluff.blood-ties"):
+            return mods
+        for pick in classes_mod.chosen(actor, "bloodline"):
+            kin = [t.replace("$element", str(pick.get("variant") or "").lower())
+                   for t in self.BLOOD_KIN.get(str(pick.get("id") or "").lower(), ())]
+            if any(t and not t.endswith(".") and target.has_state(t) for t in kin):
+                bluff = list(actor.skill_modifiers("bluff"))
+                if sum(m.value for m in bluff) > sum(m.value for m in mods):
+                    return [Modifier(m.value, f"{m.source} (Bluff, Blood Ties)", m.type)
+                            for m in bluff]
+        return mods
+
     def _sway(self, actor, target, skill: str, margin: int, because: str,
+
               demand: str = ""):
         """Move the target along the track, and say how they now feel.
 
@@ -10096,9 +10780,38 @@ class Engine:
                                    visibility="hidden").total
             rounds = _to_rounds(hours, "hour")
         cond = self._set_attitude(target, now, rounds, because or f"{skill} check")
+        regard_effects += self._betrayer_opening(actor, target, now)     # b5-other
         return (attitude_mod.said(target.name, was, now),
                 [{"ref": target.ref, "kind": "condition", "condition": now,
                   "rounds_left": cond.rounds_left}] + regard_effects)
+
+    def _betrayer_opening(self, actor, target, now: str) -> list[dict]:
+        """Betrayer (UC, feat loop b5-other): "When you succeed at a Diplomacy check to
+        change a creature's attitude, you can draw a weapon and make a single melee attack
+        against that creature as an immediate action. If you changed your target's
+        attitude to friendly or better, your target is considered flat-footed against
+        this attack. If the target survives, it takes a -2 penalty on its initiative
+        check for this combat." Laid on the swayed creature for the round the opening
+        lasts: a `state.exposed.betrayed` tag (denied Dexterity, the flat-footed reader)
+        when the step reached friendly, and the -2 on the initiative the blow's fight
+        rolls. The attack itself is the player's own declared blow, whose harm turns the
+        target hostile by the attitude rule every attack obeys (`attitude.harmed`); its
+        immediate action and the weapon drawn are not charged (owner call)."""
+        from . import attitude as attitude_mod
+
+        if not actor.has_state("betrayer.opening") or target is actor:
+            return []
+        warm = now in attitude_mod.TRACK and             attitude_mod.TRACK.index(now) >= attitude_mod.TRACK.index("friendly")
+        target.apply_effect(ActiveEffect(
+            name="betrayer's opening", kind="situation", key=f"betrayed.{actor.ref}",
+            source=f"{actor.name}'s Betrayer", origin="rule:feat-betrayer",
+            duration="rounds", rounds_left=1,
+            tags=(("state.exposed.betrayed",) if warm else ()) + ("betrayed.open",),
+            payload={"by": actor.ref},
+            modifiers=[{"kind": "combat_mod", "target": "initiative", "amount": -2,
+                        "bonus_type": "untyped", "note": "Betrayer"}]))
+        return [{"ref": target.ref, "kind": "situation", "what": "betrayer's opening",
+                 "by": actor.ref, "flat_footed": warm, "origin": "rule:feat-betrayer"}]
 
     def _cowed(self, actor, target, demand: str, because: str, remember, regard_effects):
         """Intimidate's Influence Attitude made (CRB p.99): the target "gives you the
@@ -10249,6 +10962,18 @@ class Engine:
 
     # save --------------------------------------------------------------------------------
 
+    def _stamped_creature(self, saver: Actor, origin) -> Actor | None:
+        """The creature a `creature:<template>` stamp names, here and against the saver
+        (the nearest when several share the template), or None (feat loop b7-scoped)."""
+        text = str(origin or "")
+        if not text.startswith("creature:"):
+            return None
+        template = text.split(":", 1)[1]
+        here = [a for a in self.scene.actors.values()
+                if a is not saver and a.from_template == template and self._against(saver, a)]
+        here.sort(key=lambda a: self.scene.distance_between(saver.ref, a.ref) or 0)
+        return here[0] if here else None
+
     def _op_save(self, intent: Intent, partial: dict) -> Outcome:
         actor = self.scene.actors[intent.actor]
         save = intent.params["save"]
@@ -10268,6 +10993,42 @@ class Engine:
         # alchemy plan §16.7). Unasked until alchemy lane C, so the clause had no reader.
         if ctx is None and str(intent.gate or "").startswith("poison"):
             ctx = {"against": "poison"}
+        # A hag's own ability called for this save (`creature:<template>`): Witchbreaker's
+        # "+2 ... against the hexes, spells, spell-like abilities, and supernatural
+        # abilities of witches and hags" (feat loop b3).
+        from . import feat_events
+
+        if feat_events.origin_is_hag_or_witch(intent.origin):
+            got = (ctx or {}).get("against") or ()
+            got = (got,) if isinstance(got, str) else tuple(got)
+            ctx = {**(ctx or {}), "against": got + ("hag_or_witch",)}
+        from . import spell_feats                        # Schooled Resolve (b5-spells)
+
+        if spell_feats.origin_is_vampire(intent.origin):
+            ctx = {**(ctx or {}), "against": spell_feats.save_words(
+                (ctx or {}).get("against") or (), origin=intent.origin)}
+        # What the failure would lay, and a swarm's distraction (feat loop b5-other):
+        # Body Control's fatigue and Meditative Concentration's distraction, off the
+        # save's own params and the engine's stamp — never a word the model wrote.
+        more = ()
+        fails = intent.params.get("on_failure")
+        if isinstance(fails, dict):
+            # Feat loop b7-scoped: the one reader of what a failure lays (fatigue,
+            # paralysis, a stun: `effectspec.harm_words`).
+            more += effectspec.harm_words(str(fails.get("condition") or ""))
+        # Feat loop b7-scoped: a creature's own ability called for this save (the stamp
+        # `creature:<template>`): the creature of that template here who is against the
+        # saver forced it — Shieldwall Phalanx's "saves against the spells and abilities
+        # of evil creatures" asks `attacker`. Before, only a spell's save named who made it.
+        source = self._stamped_creature(actor, intent.origin)
+        if source is not None:
+            ctx = {**(ctx or {}), "attacker_actor": source}
+        if intent.origin_name == "distraction" and save == "fort":
+            more += ("distraction",)
+        if more:
+            got = (ctx or {}).get("against") or ()
+            got = (got,) if isinstance(got, str) else tuple(got)
+            ctx = {**(ctx or {}), "against": got + more}
         # An unreliable cloak or ring that lends this save its bonus is used by the save
         # (`_save_gutters`): rolled once, kept across the dice popup.
         gut = partial.get("save_gutter")
@@ -10278,11 +11039,17 @@ class Engine:
         level = actor.level if actor.is_pc else 1
         resolved_dc = dc_mod.resolve(intent.params["dc"], level)
 
-        roll = self._roll_or_suspend(
-            intent, actor, mods, label=f"{SAVES[save]} save",
-            dc=resolved_dc.final, partial=partial, extra_partial={"save_gutter": gut},
-            kind=f"save.{save}",
-        )
+        self._luck_against = tuple((ctx or {}).get("against") or ())
+        if isinstance((ctx or {}).get("against"), str):
+            self._luck_against = (ctx["against"],)
+        try:
+            roll = self._roll_or_suspend(
+                intent, actor, mods, label=f"{SAVES[save]} save",
+                dc=resolved_dc.final, partial=partial, extra_partial={"save_gutter": gut},
+                kind=f"save.{save}",
+            )
+        finally:
+            self._luck_against = ()
 
         # The face decides before the total (CRB p.180; `dice.d20_succeeds`). Until
         # 2026-09-28 this read `margin >= 0` alone, so a natural 20 short of the DC failed
@@ -10486,6 +11253,10 @@ class Engine:
             return self._aid_another(intent, actor, defender, partial)
         if intent.params.get("stand_still") and intent.params.get("reaction"):
             return self._stand_still(intent, actor, defender, partial)
+        if partial.get("attack_state") is None:
+            withheld = self._withheld_refusal(intent, actor, defender)
+            if withheld is not None:
+                return withheld
         # A dancing weapon's own round (`_dance`): the blade swings, not its loosener — so
         # nothing of the loosener's but their base attack bonus rides it (no Strength, no
         # feats, no sneak attack, no charged blow), and nothing stops it but the reach.
@@ -10583,7 +11354,7 @@ class Engine:
         # held by the goo — and the refusal is printed right before this. Until 2026-10-16
         # a named weapon was swung straight off the belt, the one in hand never put away.
         if partial.get("attack_state") is None and not dancing and intent.params.get(
-                "weapon"):
+                "weapon") and not intent.params.get(maneuver_feats.OFF_HAND_SWING):
             off_belt = self._needs_drawing(actor, weapon_key)
             if off_belt:
                 name = actor.weapon(weapon_key).get("name", off_belt)
@@ -10608,6 +11379,14 @@ class Engine:
                 and not intent.params.get("coup_de_grace")
                 and not goods.ammo_carried(actor, ammo_families)):
             return self._refuse(intent, no_ammo)
+        # Feat loop b5-core: a crossbow whose reload was refused shoots nothing.
+        if partial.get("attack_state") is None and self.scene.in_encounter \
+                and not intent.params.get("manoeuvre"):
+            from . import reloading
+
+            unloaded = reloading.refusal(actor, weapon_key)
+            if unloaded:
+                return self._refuse(intent, unloaded, code="action_spent")
         # The floor under validate's reach check, for the lists it could not answer: a
         # move earlier in the list that fell short, a push that put the target out of
         # reach, an attack of opportunity that dropped the mover before they arrived.
@@ -10635,6 +11414,7 @@ class Engine:
             return self._refuse(intent, why, code="charge_refused")
         if (partial.get("attack_state") is None and not self._battle_joined
                 and not intent.params.get("squares_off")
+                and not intent.params.get("strike_back")      # Feat loop b5-core
                 and (self.scene.in_encounter or intent.params.get("coup_de_grace"))):
             out_of_reach = self._reach_refusal(intent, actor, defender, weapon_key,
                                                voice="tell")
@@ -10693,9 +11473,28 @@ class Engine:
         if coup and partial.get("attack_state") is None and self.scene.in_encounter \
                 and not intent.params.get("reaction"):
             spent = self._coup_round_spent(actor)
+            # Feat loop b7-moves: a 5-foot step (or Slaying Sprint's half speed) leaves it.
+            from . import feat_moves as _fm
+
+            if spent and _fm.coup_walk_ok(self, actor, weapon_key):
+                spent = ""
             if spent:
                 return self._refuse(intent, spent)
             self._coup_provokes(intent, actor, defender, weapon_key)
+        # Feat loop b4: Death or Glory, Punch Through, Cockatrice Strike are one attack
+        # as a full-round action, the round asked as the coup de grace asks it.
+        whole = strike_feats.whole_round(intent.params)
+        # Feat loop b7-moves: a two-handed weapon thrown is a full-round action (Two-Handed
+        # Thrower's Normal), unless that feat or Raging Hurler in a rage.
+        from . import feat_moves as _fm_throw
+
+        whole = whole or _fm_throw.whole_round_throw(actor, actor.weapon(weapon_key),
+                                                     intent.params)
+        if whole and partial.get("attack_state") is None and self.scene.in_encounter \
+                and not intent.params.get("reaction"):
+            spent = self._coup_round_spent(actor, whole)
+            if spent:
+                return self._refuse(intent, spent)
         # Whether the one struck can tell who struck them (owner, Q34, for swords and
         # spells alike): a hidden attacker sniping from ten feet or more who keeps hidden
         # opens no fight and costs no attitude — `attitude.perceived` carries the rule and
@@ -10817,7 +11616,10 @@ class Engine:
                 intent, f"The {weapon.get('name') or weapon_key} is dancing on its own; "
                         f"{actor.name} is not holding it. Catching it back is drawing it.")
         full = bool(intent.params.get("full_attack"))
-        power = bool(intent.params.get("power_attack"))
+        # Feat loop b7-fixes: Power Attack's "its effects last until your next turn" (CRB):
+        # an attack of opportunity before then keeps the stance the declared swing laid.
+        power = bool(intent.params.get("power_attack")) or actor.has_state(
+            states.tags_for("weighted blows")[0])
         # The other declared attack options (lane D): each a key in the roll context its
         # feat or class document asks, checked legal at validate (`_attack_choice_refusal`).
         from .sheet import ATTACK_CHOICES
@@ -10835,6 +11637,16 @@ class Engine:
         # circumstance bonus on attack rolls" is on "additional attacks" alone.
         if intent.params.get("cleaving"):
             choices += ("cleaving_on",)
+        # Feat loop b6-partials: Deadly Aim's "its effects last until your next turn" — a
+        # later ranged attack in the round (a Snap Shot opportunity too) keeps the option
+        # the stance laid with the first (`_ATTACK_STANCES`).
+        if "deadly_aim" not in choices and actor.has_state(states.tags_for("deadly aim")[0]):
+            choices += ("deadly_aim",)
+        # Feat loop b5-core: a readied attack (rules/readied.py), Patient Strike's, and one
+        # set against a charge, as roll-context keys a document's `when.choice` asks.
+        if intent.params.get("reaction") == "readied":
+            choices += tuple(k for k in ("readied", "patient_readied", "braced")
+                             if k == "readied" or intent.params.get(k))
         # Pinpoint Targeting: "You do not gain the benefit of this feat if you move this
         # round" — a move already made this round (`Scene.move_spent`) refuses it.
         if ("pinpoint_targeting" in choices and partial.get("attack_state") is None
@@ -10857,8 +11669,16 @@ class Engine:
         # distance (the hairball at fifteen feet, the 2026-10-16 report).
         thrown_any = thrown_real or (bool(intent.params.get("thrown")) and not dancing
                                      and weapon_key == "improvised")
-        if thrown_any:
+        # Feat loop b7-moves: Quick Draw throws at the full rate (Two-Handed Thrower or
+        # Raging Hurler for a two-handed weapon); anybody else throws once.
+        full_rate = thrown_real and _fm_throw.throws_at_full_rate(actor, weapon)
+        if thrown_any and not full_rate:
             full = False
+            if intent.params.get("iteration") and partial.get("attack_state") is None \
+                    and self.scene.in_encounter and not intent.params.get("reaction"):
+                return self._refuse(intent, f"{actor.name} throws once a turn: a full "
+                                            f"attack of throws needs Quick Draw.",
+                                    code="one_throw")
         # The range increment (CRB, Combat: "each full range increment imposes a
         # cumulative -2 penalty on the attack roll ... A thrown weapon has a maximum range
         # of five range increments. Projectile weapons can shoot to ten range
@@ -10887,6 +11707,10 @@ class Engine:
             # key, so Strength stays on it (`damage_modifiers`). Before 2026-10-06 the
             # throw was a melee blow in every one of these but the range increment.
             weapon = dict(weapon, category="ranged", thrown=True)
+        # Hamatulatsu (ISWG): "Your unarmed attacks can deal either bludgeoning or piercing
+        # damage" - piercing when declared (feat loop b4).
+        if intent.params.get("hamatulatsu"):
+            weapon = dict(weapon, type="piercing")
         # Which kind of damage this swing deals: the weapon's own, unless the swing was
         # declared the other way (`lethality`), which costs the -4 `attack_modifiers`
         # charges. Measured 2026-09-27 before this was read: a punch took a thug from 13
@@ -10901,7 +11725,13 @@ class Engine:
         if actor.has_state(states.IN_A_BOUT) and defender is not None \
                 and defender.has_state(states.IN_A_BOUT):
             lethality = "nonlethal"
-        pulled = usual == "lethal" and lethality == "nonlethal"
+        # Pulled is a lethal weapon dealing nonlethal at the -4 — not a fist Improved
+        # Unarmed Strike lets strike either way, nor a club Bludgeoner pulls for free
+        # (feat loop b3: both waive the -4 in `lethality_swap`, and a rogue's nonlethal
+        # unarmed sneak attack is the book's own example; measured before, a monk-trained
+        # rogue's pulled fist lost its sneak dice).
+        pulled = usual == "lethal" and lethality == "nonlethal" \
+            and bool(actor.lethality_swap(weapon_key, lethality))
 
         if coup:
             from . import coup_de_grace as coup_mod
@@ -10916,7 +11746,9 @@ class Engine:
             # One blow is the whole full-round action: no iteratives, and no manoeuvre
             # riding it — a trip is not a way to finish somebody.
             full = False
-        elif intent.params.get("manoeuvre"):
+        elif intent.params.get("manoeuvre") or intent.params.get(maneuver_feats.TWIRL):
+            # Tripping Twirl, declared from the bar as its own strike, is a trip (b4).
+            intent.params.setdefault("manoeuvre", "trip")
             if partial.get("attack_state") is None:
                 why = self._maneuver_slot_refusal(intent, actor)
                 if why:
@@ -10977,8 +11809,10 @@ class Engine:
             current_moment().guttered.update(def_gutter)
 
         flat_footed = self._flat_footed(defender) or (
-            self._unseen_attacker(defender, actor)
-            and not self._pinpointed_shooter(defender, actor, weapon))
+            self._unseen_attacker(defender, actor,
+                                  melee=weapon.get("category") != "ranged")
+            and not self._pinpointed_shooter(defender, actor, weapon)) \
+            or strike_feats.caught_off_guard(actor, defender, weapon_key, weapon)
         # Surprise Follow-Through (ARG): "When using Cleave or Great Cleave, the second foe
         # you attack on your turn is denied its Dexterity bonus against you" — the first
         # blow the cleave carries on into (`cleaving` lists the one struck before it).
@@ -11003,6 +11837,16 @@ class Engine:
         # see the real one.
         wet_defender = defender.water_row(self.scene.afloat(defender.ref))
         flounders = wet_defender and water.loses_dex_to_ac(wet_defender)
+        # Feat loop b4-moves: a charge's stance is laid before the target's AC is read, so
+        # an AC term against a charger (Wings of the Androsphinx's +2) counts on the very
+        # blow; the stance's own laying below finds it held and says nothing twice.
+        early_said = (self._lay_attack_stances(actor, ("charge",), defender=defender)
+                      if "charge" in choices and held is None else [])
+        # Saving Shield (feat loop b5-spells): an adjacent ally's immediate action lays its
+        # +2 before the AC is read, said with the stances' words.
+        from . import spell_feats
+
+        early_said = list(early_said) + spell_feats.saving_shield(self, actor, defender)
         # The attacker rides along so a term scoped to THIS attacker counts: a smiting
         # paladin's deflection is against the creature she smote (`_effect_scope_holds`).
         target_ac = defender.ac(against=weapon["category"],
@@ -11047,7 +11891,10 @@ class Engine:
                 target_ac = sum(m.value for m in kept)
         # Sliding Axe Throw: "If the target is flat-footed ... this attack ignores any
         # bonuses to the target's AC from its shield."
-        if "sliding_axe_throw" in choices and flat_footed:
+        # Feat loop b7-moves: "flat-footed, running, or charging" — the run's and the
+        # charge's own states (rules/feat_moves.py).
+        if "sliding_axe_throw" in choices and (flat_footed or defender.has_state(
+                "state.moving.running") or defender.has_state("buff.stance.charging")):
             shield_ac = sum(m.value for m in defender.ac_modifiers(
                 weapon["category"], True, attacker=actor) if (m.type or "") == "shield")
             if shield_ac > 0:
@@ -11071,8 +11918,10 @@ class Engine:
                 intent,
                 f"{defender.name} is behind total cover: there is no line to them from "
                 f"where {actor.name} is standing.")
-        cover_mods = position_mod.ac_mods(self.scene, actor, defender) \
-            + self._dark_ac_mods(defender, actor)
+        cover_mods = strike_feats.cover_kept(actor, weapon, position_mod.ac_mods(
+            self.scene, actor, defender)) + self._dark_ac_mods(defender, actor) \
+            + strike_feats.guard_against(defender, actor, weapon, weapon_key,
+                                         flat_footed or bool(flounders))
         if cover_mods:
             target_ac += sum(m.value for m in cover_mods)
             ac_parts.extend((m.source, m.value) for m in cover_mods)
@@ -11100,9 +11949,14 @@ class Engine:
             # A cleave's later blows are the same attack action: its stance is laid once.
             guard = ("two_weapon",) if (off_key and off_key != "unarmed"
                                          and actor.has_state("two_weapon.defense")) else ()
-            state["tells"].extend(self._lay_attack_stances(
-                actor, () if intent.params.get("cleaving") else choices + guard,
+            state["tells"].extend(early_said + self._lay_attack_stances(
+                actor, () if intent.params.get("cleaving")
+                else choices + guard + (("power_attack",) if power else ()),
                 defender=defender))
+            if "stalwart" in choices and not intent.params.get("cleaving"):
+                from . import stalwart     # feat loop b6-rules
+
+                state["tells"].extend(stalwart.convert(actor))
             if intent.params.get("lunge_tell"):
                 state["tells"].append(str(intent.params["lunge_tell"]))
             state["tells"].extend(self._lower_shield_for_bash(actor, weapon, off_key))
@@ -11129,11 +11983,15 @@ class Engine:
         # (weapon, iteration) per swing. One weapon for a character; for a monster, the
         # whole printed option — an owlbear's claw, claw, bite (`Actor.attack_plan`).
         sequence = actor.attack_plan(weapon_key, full, choices, off_key, defender=defender)
+        if full and thrown_real:             # feat loop b7-moves: a throw a weapon carried
+            sequence = sequence[:max(1, _fm_throw.copies(actor, weapon_key))]
         # Which hand each swing is (`hands`, parallel to `sequence`): a two-weapon full
         # attack's off-hand swings follow the primary hand's (`Actor.attack_plan`).
         off_from = len(actor.attack_plan(weapon_key, True, choices)) if off_key else None
         hands = ([("primary" if n < off_from else "off") for n in range(len(sequence))]
                  if off_from is not None and full else [""] * len(sequence))
+        # Feinting Flurry forgoes the flurry's first swing for its feint (feat loop b4).
+        sequence, hands = maneuver_feats.drop_first_swing(intent, sequence, hands)
         # One swing at a stated iterative. The combat panel lets a Blood Bender replace
         # any attack in a full attack with an ability, so the remaining weapon swings
         # arrive one op each, still carrying their own -5/-10 — a mixed full attack
@@ -11189,7 +12047,10 @@ class Engine:
         # rather than by the passive's name (audit 2026-11-22, law 1).
         repeat = next((g for g in leveling_mod.passive_grants(actor)
                        if isinstance(g.get("repeat_swings"), dict)), None)
+        # "A single melee attack" (feat loop b4: Death or Glory, Punch Through, Cockatrice
+        # Strike) is one blow, as a coup de grace is.
         if (not coup and not dancing and repeat
+                and not strike_feats.whole_round(intent.params)
                 and f"{actor.ref}>{defender.ref}" in self.scene.attacked):
             swift_extra = int(repeat["repeat_swings"].get("full" if full else "standard", 0)
                               or 0)
@@ -11312,6 +12173,13 @@ class Engine:
                 weapon = self._cursed_swing(actor, weapon_key, weapon, state)
                 if thrown_real and weapon.get("category") != "ranged":
                     weapon = dict(weapon, category="ranged", thrown=True)
+            # Feat loop b5-maneuver: jaws a Snoutgrip holds shut bite nobody.
+            if state["stage"] == "attack" and maneuver_feats.mouth_held(actor, weapon_key,
+                                                                        weapon):
+                state["tells"].append(f"{actor.name}'s jaws are held shut; the bite does "
+                                      f"not come.")
+                state["i"] += 1
+                continue
             printed = weapon.get("stat_block") or {}
             swing_ac, swing_note = target_ac, ac_note
             if printed.get("touch"):
@@ -11349,6 +12217,11 @@ class Engine:
                 if state["stage"] == "attack" else None
             if guard is not None:
                 swing_ac, swing_note = guard, f"Sense Motive {guard} (Snake Style)"
+            # Feat loop b5-maneuver: Body Shield's cover, a creature held in the way.
+            shielded = maneuver_feats.body_shield(self, actor, defender, state)[0]                 if state["stage"] == "attack" else 0
+            if shielded:
+                swing_ac += shielded
+                swing_note = f"{swing_note}, +{shielded} cover (Body Shield)"
             # The defender rides in the roll context, so a term that is "against fey"
             # (cold iron's, contract §2) is asked of THIS defender and nobody else.
             if dancing:
@@ -11377,10 +12250,19 @@ class Engine:
                                                   off_light=off_light)
                 atk_mods = atk_mods + self._situational_attack_mods(
                     actor, defender, weapon, range_pen)
+                # Feat loop b7-small: Desperate Swing's -4, Surprise Strike's waiver.
+                atk_mods = atk_mods + strike_feats.desperate_terms(actor, intent, state)
                 # Improved Second Chance (APG): the rest of the attacks "albeit at a -5
                 # penalty to each attack" once the first miss was rerolled.
                 if state.get("second_chance") == "improved" and state["i"] > 0:
                     atk_mods = atk_mods + [Modifier(-5, "Improved Second Chance")]
+                # Feat loop b7-moves: Mounted Blade's added blow "has a -5 penalty".
+                if intent.params.get("reaction") == "mounted-blade":
+                    atk_mods = atk_mods + [Modifier(-5, "Mounted Blade")]
+                # And a ranged attack from a double-moving or running mount (CRB).
+                from . import feat_moves as _fm_mount
+
+                atk_mods = atk_mods + _fm_mount.mounted_ranged(self, actor, weapon)
 
             # A crowd makes no attack roll. Pathfinder's troop subtype: instead of attacks,
             # "they deal automatic damage to any creature within reach or whose space they
@@ -11413,15 +12295,22 @@ class Engine:
                 state["stage"] = "damage"
 
             if state["stage"] == "attack":
-                atk = self._roll_or_suspend_stage(
-                    intent, actor, atk_mods, f"Attack with {weapon['name']}",
-                    swing_ac, partial, state, "1d20", kind="attack",
-                )
+                given = maneuver_feats.reach_waived(intent) and state["i"] == 0
+                atk = maneuver_feats.given_roll(self, intent, f"Attack with {weapon['name']}")                     if given else self._roll_or_suspend_stage(
+                        intent, actor, atk_mods, f"Attack with {weapon['name']}",
+                        swing_ac, partial, state, "1d20", kind="attack",
+                    )   # feat loop b5-maneuver: Body Shield's "using the same attack roll"
+                if not dancing:                                   # Perfect Strike (b4)
+                    atk = strike_feats.perfect_strike(self, actor, weapon_key, weapon, atk,
+                                                      atk_mods, state)
                 state["rolls"].append(atk.as_dict())
                 natural = atk.natural
                 # Kept for the swing: vorpal asks "upon a roll of natural 20 (followed by
                 # a successful roll to confirm)" at the damage stage, a popup later.
                 state["natural"] = natural
+                if not dancing:                                   # feat loop b4
+                    strike_feats.after_roll(self, intent, actor, defender, weapon_key,
+                                            weapon, atk, state, swing_choices)
                 riposte = self._crane_after(actor, defender, wing, atk, swing_ac, state)
                 if riposte == "deflected":
                     state.setdefault("blows", []).append(
@@ -11439,7 +12328,9 @@ class Engine:
                     state["tells"].append(
                         f"{actor.name}'s attack{_instrument(weapon, weapon_key)} goes "
                         f"badly wide (natural 1).")
-                    state["tells"].extend(self._charges_missed(actor, weapon_key, weapon))
+                    state["tells"].extend(self._charges_missed(
+                        actor, weapon_key, weapon, defender, state))
+                    self._b5_missed(intent, actor, defender, weapon_key, weapon, 1, state)
                     # A round that misses lies somewhere out there, to be looked for
                     # when the fight is over (`_recover_ammunition`); one that hits is
                     # spent ("destroyed or rendered useless", CRB "Ammunition").
@@ -11463,7 +12354,10 @@ class Engine:
                     state["tells"].append(
                         f"{actor.name}'s attack{_instrument(weapon, weapon_key)} misses "
                         f"{defender.name} ({atk.total} against {swing_note}).")
-                    state["tells"].extend(self._charges_missed(actor, weapon_key, weapon))
+                    state["tells"].extend(self._charges_missed(
+                        actor, weapon_key, weapon, defender, state))
+                    self._b5_missed(intent, actor, defender, weapon_key, weapon, natural,
+                                    state, atk.total)
                     if counts_ammo:
                         state["ammo_missed"] = int(state.get("ammo_missed", 0)) + 1
                     if self._second_chance(actor, state, choices):
@@ -11483,7 +12377,8 @@ class Engine:
                 # finds a creature that is not quite where it looks. Adding a fourth
                 # suspension stage to every swing to ask for it would cost more than it
                 # is worth. The number is stated in the tell either way.
-                chance, why = self._concealment_of(actor, defender)
+                chance, why = self._concealment_of(
+                    actor, defender, ranged=weapon.get("category") == "ranged")
                 # Seeking (CRB): "veers toward its target, negating any miss chances that
                 # would otherwise apply" — the `property.seeking` tag on the weapon's
                 # layer (law 1), on a ranged blow.
@@ -11499,6 +12394,11 @@ class Engine:
                 # Improved Blind-Fight (APG): "Your melee attacks ignore the miss chance for
                 # less than total concealment" — anything under total's 50% — the feat
                 # document's tag, asked of the vocabulary as Blind-Fight's reroll is.
+                # Improved Precise Shot (CRB): "the miss chance granted to targets by
+                # anything less than total concealment" - ranged, its tag (feat loop b4).
+                if chance and chance < 50 and weapon.get("category") == "ranged" \
+                        and actor.has_state(strike_feats.PRECISE_PAST_COVER):
+                    chance = 0
                 if chance and chance < 50 and weapon.get("category") != "ranged" \
                         and actor.has_state(states.IGNORES_PARTIAL_CONCEALMENT):
                     if not state.get("blind_fight_said"):
@@ -11523,8 +12423,10 @@ class Engine:
                     # time to see if you actually hit." The feat document's tag, asked of
                     # the vocabulary (2026-10-09); always taken, since a reroll of a miss
                     # can only help.
-                    if miss.total <= chance and weapon.get("category") != "ranged" \
-                            and actor.has_state("miss_chance.reroll.melee"):
+                    if miss.total <= chance and (
+                            (weapon.get("category") != "ranged"
+                             and actor.has_state("miss_chance.reroll.melee"))
+                            or strike_feats.bow_reroll(actor, weapon, weapon_key)):
                         miss = self.dice.roll("1d100",
                                               label=f"miss chance ({why}), rerolled",
                                               visibility="hidden")
@@ -11545,8 +12447,8 @@ class Engine:
                         state["tells"].append(
                             f"{actor.name} finds nothing there — {why}, {chance}% miss "
                             f"chance ({miss.total}).")
-                        state["tells"].extend(
-                            self._charges_missed(actor, weapon_key, weapon))
+                        state["tells"].extend(self._charges_missed(
+                            actor, weapon_key, weapon, defender, state))
                         if counts_ammo:
                             state["ammo_missed"] = int(state.get("ammo_missed", 0)) + 1
                         state["i"] += 1
@@ -11586,9 +12488,21 @@ class Engine:
                         swift_at += 1
                 # A threat is not a crit until it is confirmed — exactly the sort of step
                 # a person forgets mid-fight and code does not.
-                threat = natural is not None and natural >= weapon["crit_range"]
+                # Feat loop b6-partials: the first blow of a charge or Spring Attack at a
+                # foe flat-footed or helpless (Jaguar Pounce).
+                pounce = state["i"] == 0 and bool(
+                    intent.params.get("charge") or intent.params.get("spring_attack")) \
+                    and (self._flat_footed(defender) or defender.is_helpless)
+                threat = natural is not None and natural >= strike_feats.threat_from(
+                    actor, defender, weapon, pounce=pounce)  # Slayer's Knack (feat loop b4)
                 state["stage"] = "confirm" if threat else "damage"
                 state["crit"] = False
+                # Butterfly's Sting (feat loop b4): an ally's mark lands this melee hit as
+                # a critical, confirmed without a roll.
+                if not dancing and strike_feats.stung_critical(self, actor, defender, weapon):
+                    state["stage"], state["crit"] = "damage", True
+                    state["tells"].append(f"{actor.name} strikes through the opening an "
+                                          f"ally left: a critical (Butterfly's Sting).")
 
             if state["stage"] == "confirm":
                 # Critical Focus's +4 (`Actor.confirm_modifiers`), on this roll alone.
@@ -11597,16 +12511,22 @@ class Engine:
                 # And the defender's (Snapping Turtle Shell's -4 against you, b2-styles).
                 confirm_mods = list(confirm_mods) + defender._buff_mods(
                     "combat_mod", "crit_confirm_against")
-                confirm = self._roll_or_suspend_stage(
-                    intent, actor, confirm_mods, f"Confirm critical ({weapon['name']})",
-                    swing_ac, partial, state, "1d20",
-                )
+                confirm = strike_feats.kept_confirm(self, confirm_mods, weapon, state) \
+                    or self._roll_or_suspend_stage(
+                        intent, actor, confirm_mods, f"Confirm critical ({weapon['name']})",
+                        swing_ac, partial, state, "1d20",
+                    )
                 state["rolls"].append(confirm.as_dict())
+                confirm = self._confirm_against(actor, defender, confirm_mods, confirm,
+                                                swing_ac, state)
                 state["crit"] = confirm.total >= swing_ac
                 state["confirm_total"] = confirm.total     # Impact Critical Shot's CMD test
                 self._judge(confirm, state["crit"])
+                strike_feats.on_confirm(actor, defender, swing_choices, state)  # b4
                 if state["crit"]:
                     self._surge(actor, "a confirmed critical hit")
+                    feat_events.crit_events(self, actor, defender, weapon_key, weapon,
+                                            state, choices)
                 state["stage"] = "damage"
 
             if state["stage"] == "damage" and printed.get("ability"):
@@ -11662,7 +12582,19 @@ class Engine:
                     state["fortified"] = self._fortify(
                         actor, defender, weapon, state,
                         flat_footed=flat_footed or defender.loses_dex_to_ac, pulled=pulled)
-                mult = weapon["crit_mult"] if state.get("crit") else 1
+                # A critical traded for its effect keeps none of its extra damage
+                # (Dragonslayer, Wingclipper: `feat_events.crit_trade`, feat loop b3).
+                mult = weapon["crit_mult"] if state.get("crit") \
+                    and not state.get("crit_traded") else 1
+                # Feat loop b4-moves: a mounted charge's multiple (the lance, Spirited
+                # Charge), combined with the critical's as 1e combines multiples.
+                from . import feat_moves
+
+                mult = feat_moves.charge_multiple(actor, weapon, weapon_key, choices, mult)
+                # A brace weapon set against a charge: "double damage if you score a hit
+                # with it against a charging character" (CRB, Ready; feat loop b5-core).
+                if "braced" in choices and weapons_mod.has_trait(weapon_key, "brace"):
+                    mult += 1
                 # Vital Strike: the weapon's dice again per feat, "not multiplied on a
                 # critical hit, but ... added to the total" — so past `mult`, never in it.
                 vital = actor.weapon_dice(weapon_key, choices) \
@@ -11675,7 +12607,10 @@ class Engine:
                 dice_notation = _multiply_dice(weapon["damage"], mult + vital)
                 dmg_mods = (actor.weapon_own_mods("combat_mod", "damage", weapon_key,
                                                   defender=defender) if dancing
-                            else actor.damage_modifiers(weapon_key, power_attack=power,
+                            else actor.damage_modifiers(weapon_key,
+                                                        power_attack=feat_events.power_damage(
+                                                            actor, defender, weapon, choices,
+                                                            power),
                                                         defender=defender,
                                                         thrown=thrown_any,
                                                         range_ft=self._gap_ft(actor,
@@ -11728,6 +12663,8 @@ class Engine:
                     pulled=pulled)
                 if sneak_dice and state.get("fortified"):
                     sneak_dice, sneak_why = "", ""     # turned by the armour; said above
+                sneak_dice, sneak_why = feat_events.negate_precision(   # Survivor (b3)
+                    defender, sneak_dice, sneak_why, state)
                 if sneak_dice:
                     if "sneak_total" not in state:
                         sneak_roll = self._roll_or_suspend_stage(
@@ -11752,6 +12689,14 @@ class Engine:
                         # letter is raised: `capitalize()` lowercases the rest, and it
                         # turned "Troop, Goblin" into "Troop, goblin".
                         else sneak_why[:1].upper() + sneak_why[1:] + ".")
+                # Feat loop b3: a held feat's precision dice (Precise Strike) and its
+                # terms on this damage roll (Hammer the Gap, Knockout Artist).
+                if not dancing:
+                    dmg_mods = dmg_mods + feat_events.precision_dice(
+                        self, intent, actor, defender, weapon_key, weapon, state, partial)
+                    dmg_mods = dmg_mods + feat_events.damage_terms(
+                        self, intent, actor, defender, weapon, state, mult, lethality,
+                        flat_footed or defender.loses_dex_to_ac)
                 # "plus 1d6 fire", "plus 2d6 cold": a second packet of a second type,
                 # rolled here BEFORE the main die for the reason the rider and sneak
                 # dice are — a suspension after damage had landed would land it twice
@@ -11775,7 +12720,8 @@ class Engine:
                 # term past the crit scaling — 1e's extra dice never multiply — so damage
                 # reduction meets it with the blade, as the book adds it to the blow.
                 magic_dice = self._magic_dice(actor, defender, weapon, weapon_key,
-                                              state, lethality)
+                                              state, lethality) \
+                    + self._discordant_dice(actor, defender, weapon)
                 for n, rider in enumerate(magic_dice):
                     if f"magic_{n}" not in state:
                         roll = self._roll_or_suspend_stage(
@@ -11786,6 +12732,9 @@ class Engine:
                     if rider["joins"]:
                         dmg_mods = dmg_mods + [Modifier(max(0, int(state[f"magic_{n}"])),
                                                         rider["term"])]
+                # Furious Finish (feat loop b3): the dice at their maximum, not rolled.
+                maxed = None if dancing else feat_events.furious_finish(
+                    self, actor, choices, dice_notation, state)
                 dmg = self._roll_or_suspend_stage(
                     intent, actor, dmg_mods,
                     # A granted weapon's damage is several named things — Blood DMG +
@@ -11802,7 +12751,8 @@ class Engine:
                     + (" — CRITICAL" if mult > 1 else "")
                     + ("" if weapon.get("damage_label") else ")"),
                     None, partial, state, dice_notation,
-                )
+                ) if maxed is None else self.dice.given_total(
+                    maxed, dice_notation, dmg_mods, f"Damage ({weapon['name']}), maximised")
                 state["rolls"].append(dmg.as_dict())
                 amount = max(1, dmg.total)
                 # Half, for a blade swung in water. The book halves the DAMAGE of a
@@ -11910,9 +12860,26 @@ class Engine:
                         state["tells"].append(
                             f"Half the blow passes through {defender.name}'s "
                             f"insubstantial form.")
+                # Resilient Brute (feat loop b3): half a critical's damage as nonlethal.
+                amount, spared = feat_events.half_nonlethal(defender, amount, state,
+                                                            lethality)
                 hit = self._apply_damage(defender, amount, weapon["type"],
-                                         traits=struck_as + attacker_traits(actor),
+                                         traits=struck_as + attacker_traits(actor)
+                                         + strike_feats.dr_traits(actor, defender,
+                                                                  weapon_key)
+                                         # Feat loop b7-scoped: Clustered Shots' one DR.
+                                         + strike_feats.clustered_traits(
+                                             actor, defender, weapon, state, full),
                                          lethality=lethality)
+                strike_feats.clustered_spent(actor, defender, weapon, state, full, hit)
+                if spared:
+                    bruise = self._apply_damage(defender, spared, weapon["type"],
+                                                traits=struck_as + attacker_traits(actor),
+                                                lethality="nonlethal")
+                    bruise["origin"] = "rule:feat-resilient-brute"
+                    state["effects"].append(bruise)
+                    state["tells"].append(f"{bruise.get('amount', spared)} of it lands as "
+                                          f"bruising, nonlethal.")
                 if printed:
                     # Whose numbers these were: the stat block's, by the provenance
                     # vocabulary stage 8 gave every other amount.
@@ -12013,12 +12980,21 @@ class Engine:
                     state["tells"].append(extra["tell"])
                 # A blow charged before the roll — stunning fist's save — spends itself on
                 # the first hit with the weapon it names (`_deliver_charges`).
-                for extra in ([] if dancing else self._deliver_charges(
-                        actor, defender, weapon_key, intent.visibility or "player", weapon,
-                        full=bool(intent.params.get("full_attack"))
-                        or intent.params.get("iteration") is not None)):
+                charged = [] if dancing else self._deliver_charges(
+                    actor, defender, weapon_key, intent.visibility or "player", weapon,
+                    full=bool(intent.params.get("full_attack"))
+                    or intent.params.get("iteration") is not None,
+                    charging=bool(intent.params.get("charge")))
+                for extra in charged:
                     state["effects"].append(extra["effect"])
                     state["tells"].append(extra["tell"])
+                # Feat loop b5-maneuver: the energy a charge dealt with THIS blow, for an
+                # `on_hit` rider's `when.charge_energy` (Djinni Spirit's "creatures that
+                # take electricity damage from your Elemental Fist attack").
+                state["charge_energy"] = tuple(
+                    str(x["effect"].get("type")) for x in charged
+                    if x["effect"].get("ref") == defender.ref
+                    and int(x["effect"].get("amount") or 0) > 0 and x["effect"].get("type"))
                 # A raging feint (Tantrum) lasts until the first blow that lands.
                 if state.get("feinted"):
                     skilluses.spend_feint(defender, actor, landed=True)
@@ -12033,7 +13009,24 @@ class Engine:
                 # Smash's demoralize, Dreadful Carnage's at a fall, Two-Weapon Rend, Impact
                 # Critical Shot (`_feat_after_hit`).
                 for extra in ([] if dancing else self._feat_after_hit(
-                        actor, defender, weapon, power, hand, state)):
+                        actor, defender, weapon, power, hand, state,
+                        push=bool(intent.params.get("impact_bull_rush")))):
+                    state["effects"].append(extra["effect"])
+                    if extra.get("tell"):
+                        state["tells"].append(extra["tell"])
+                # Feat loop b3: what a held feat answers once a blow has landed — a fall
+                # (Thrill of the Kill), the struck foe's mark (Flanking Foil), and more
+                # (`_b3_after_hit`).
+                for extra in ([] if dancing else feat_events.after_hit(
+                        self, intent, actor, defender, weapon_key, weapon, state, choices)):
+                    state["effects"].append(extra["effect"])
+                    if extra.get("tell"):
+                        state["tells"].append(extra["tell"])
+                # Feat loop b4-combat (rules/strike_feats.py): Deadly Finish, Punch
+                # Through, Spear Dancer, Opening Volley, Hamatulatsu, Cockatrice Strike.
+                for extra in ([] if dancing else strike_feats.after_hit(
+                        self, intent, actor, defender, weapon_key, weapon, state,
+                        swing_choices)):
                     state["effects"].append(extra["effect"])
                     if extra.get("tell"):
                         state["tells"].append(extra["tell"])
@@ -12055,6 +13048,10 @@ class Engine:
                         state["effects"].append(extra["effect"])
                         if extra.get("tell"):
                             state["tells"].append(extra["tell"])
+                # Death or Glory's answer, once the blow and its critical riders are all
+                # resolved: a foe they stopped has none (feat loop b4).
+                if "death_or_glory" in swing_choices:
+                    strike_feats.glory_settled(self, defender, state)
                 # The confirmation's total is this swing's alone: both of its readers
                 # (`_feat_after_hit`, `_crit_strike`) have had it, so the next swing starts
                 # without it (batch 2 merge: the first reader cleared it for the second).
@@ -12279,9 +13276,12 @@ class Engine:
                                   turn=int(self.scene.clock_minutes))
             state["tells"].append(f"The {thrown_thing} lies where it fell.")
         if thrown_real:
-            landed = self._thrown_lands(actor, defender, named_key, named)
-            effects.extend(landed["effects"])
-            state["tells"].append(landed["tell"])
+            # Feat loop b7-moves: each throw of a full attack lands where it fell.
+            for _ in range(max(1, len(state.get("blows") or []) if full else 1)):
+                landed = self._thrown_lands(actor, defender, named_key, named)
+                effects.extend(landed["effects"])
+                if landed["tell"] not in state["tells"]:
+                    state["tells"].append(landed["tell"])
         # First blood is remembered only once the attack completes, so the decision
         # "is this a subsequent attack?" cannot flip between a suspension and its resume.
         self.scene.attacked.add(f"{actor.ref}>{defender.ref}")
@@ -12307,6 +13307,12 @@ class Engine:
         # It still opens with the attacker's name, which `_blows_from` reads.
         lead = (f"{actor.name} takes an attack of opportunity on {defender.name}: "
                 if intent.params.get("reaction") == "attack_of_opportunity" else "")
+        if not dancing and not coup:
+            # Feat loop b7-scoped: what this attack action spent (Broken Wing Gambit's
+            # "until your opponent attacks you"), and the round's last hit, which a
+            # follow-up asks of (`_note_last_hit`).
+            strike_feats.spend_scoped(actor, defender, "action", weapon)
+            self._note_last_hit(actor, defender, weapon_key, weapon, any_hit)
         if "cleave" in choices and not coup:
             nxt, said = self._cleave_next(actor, defender, weapon_key, intent, any_hit)
             if nxt is not None:
@@ -12344,6 +13350,11 @@ class Engine:
         if actor.has_state(awareness.INVISIBLE) \
                 and self._pinpointed_shooter(defender, actor, weapon):
             out = out + [Modifier(-2, f"pinpointed by {defender.name} (Improved Blind-Fight)")]
+        # Feat loop b7-small: Blind-Fight's "the attacker doesn't get the usual +2 bonus
+        # for being invisible" in melee (CRB).
+        elif actor.has_state(awareness.INVISIBLE) and weapon.get("category") != "ranged" \
+                and defender.has_state(self.BLIND_FIGHT_MELEE):
+            out = out + [Modifier(-2, f"no invisible edge on {defender.name} (Blind-Fight)")]
         # In the open water beside a ship: the water table's attack penalty, which the
         # sheet charges only for a wet PLACE (`Actor._water_penalty`) and cannot see here.
         if self.scene.afloat(actor.ref) and not actor.water_row():
@@ -12378,6 +13389,9 @@ class Engine:
         inc = int(weapon.get("range_ft") or 0)
         if not inc or not (weapon.get("category") == "ranged" or thrown):
             return None, ""
+        from . import feat_moves as _fm      # feat loop b7-moves: Raging Hurler doubles it
+
+        inc = _fm.thrown_increment(actor, inc, thrown)
         feet = self._gap_ft(actor, defender)
         if feet is None:
             return None, ""
@@ -12392,8 +13406,13 @@ class Engine:
         n = max(0, (int(feet) - 1) // inc)
         if not n:
             return None, ""
-        return Modifier(-2 * n, f"range ({int(feet)} ft: {n} increment"
-                                f"{'s' if n != 1 else ''} of {inc} ft past the first)"), ""
+        # Feat loop b4: Far Shot's "-1 penalty per full range increment", Distance
+        # Thrower's "with a thrown weapon, you reduce your penalty ... due to range by 2".
+        pen = strike_feats.range_penalty(actor, n, thrown)
+        if not pen:
+            return None, ""
+        return Modifier(pen, f"range ({int(feet)} ft: {n} increment"
+                             f"{'s' if n != 1 else ''} of {inc} ft past the first)"), ""
 
     def _thrown_lands(self, actor: Actor, defender: Actor, weapon_key: str,
                       weapon: dict) -> dict:
@@ -12463,6 +13482,8 @@ class Engine:
         """
         from . import position as position_mod
 
+        if maneuver_feats.reach_waived(intent):          # feat loop b5: Body Shield
+            return ""
         man = str(intent.params.get("manoeuvre") or "")
         miss = position_mod.out_of_reach(self.scene, actor, defender, weapon_key,
                                          manoeuvre=man,
@@ -12501,6 +13522,22 @@ class Engine:
                 f'[{x}, {y}]}}}}')
         speed = int(getattr(actor, "speed_feet", 0) or 0)
         far = self.scene.in_encounter and speed and cost > speed
+        # Feat loop b5-core: after the turn's move action a second walk is the standard
+        # action ("You can take a move action in place of a standard action", CRB), so the
+        # walk and the strike are two turns, and the advice says so.
+        moved = self.scene.in_encounter \
+            and self.scene.move_spent.get(actor.ref) == self.scene.round
+        if moved and voice == "person":
+            from . import fixtures as _fixtures
+
+            return (f"{_sentence(fault)} {actor.name} has already moved this turn; moving "
+                    f"on to square {_fixtures.square_name((x, y))} ({cost} ft) takes the "
+                    f"standard action too, so close in this turn and strike on the next.")
+        if moved:
+            return (f"{fault} {actor.name} has already moved this turn: a second move takes "
+                    f"the standard action, so the strike waits for the next turn. To close "
+                    f"in now — to square [{x}, {y}], {cost} ft — write {step} with no "
+                    f"attack after it, or take another action.")
         if voice == "person":
             # By the name the board prints (`fixtures.square_name`), never x,y: the player
             # reads E6 on the board's edge (playtest 2026-11-20 #9).
@@ -12829,6 +13866,10 @@ class Engine:
         grid = self.scene.grid
         n = max(abs(b[0] - a[0]), abs(b[1] - a[1]))
         seen: set = set()
+        # Feat loop b7-moves: Dragon Style charges through difficult ground and allies.
+        from . import feat_moves as _fm
+
+        free = _fm.through_all(actor)
         for i in range(1, n + 1):
             anchor = (round(a[0] + (b[0] - a[0]) * i / n), round(a[1] + (b[1] - a[1]) * i / n))
             for p in gridmod.footprint(anchor, actor.size):
@@ -12837,10 +13878,10 @@ class Engine:
                 seen.add(p)
                 if not grid.passable(p):
                     return f"Something solid stands in the line of the charge at {p}."
-                if p in grid.difficult:
+                if p in grid.difficult and not free:
                     return (f"The line of the charge crosses difficult ground at {p}, and "
                             f"nothing may hinder a charge.")
-                if p in taken:
+                if p in taken and not (free and _fm._ally_at(self, actor, p)):
                     return (f"Somebody stands in the line of the charge at {p} — even an "
                             f"ally stops one.")
         return ""
@@ -12856,16 +13897,25 @@ class Engine:
         params = dict(intent.params)
         spring = bool(params.get("spring_attack")) and not params.get("charge")
         what = "Spring Attack" if spring else "a charge"
-        why = self._coup_round_spent(actor, what, "Nothing is rolled.")
+        # Feat loop b6-rules: a readied charge (Rhino Charge, rules/readied.py) was paid
+        # for when it was readied, and runs "up to your speed" only.
+        readied_charge = params.get("reaction") == "readied" and not spring
+        why = "" if readied_charge else self._coup_round_spent(actor, what,
+                                                                "Nothing is rolled.")
         # Spring Attack: "You cannot use this ability to attack a foe that is adjacent to
         # you at the start of your turn" — read at the action (the turn's first act).
         if not why and actor.blocking_key("move"):
             why = f"{actor.name} cannot move, and {what} is a move."
         speed = int(getattr(actor, "speed_feet", 0) or 0)
         one_action = actor.has_state(states.ONE_ACTION_TURN)
-        budget = speed if (spring or one_action) else 2 * speed
-        found = why or self._charge_path(actor, defender, weapon_key, budget,
-                                         straight=not spring)
+        budget = speed if (spring or one_action or readied_charge) else 2 * speed
+        # Feat loop b7-moves: Charging Hurler's thrown charge ends within throwing range.
+        from . import feat_moves as _fm
+
+        found = why or (_fm.thrown_charge_path(self, actor, defender, weapon_key, budget)
+                        if _fm.thrown_charge(actor, params) else
+                        self._charge_path(actor, defender, weapon_key, budget,
+                                          straight=not spring))
         if isinstance(found, str):
             raw["params"] = dict(params, charge_refused=found)
             return None
@@ -12919,6 +13969,7 @@ class Engine:
     # step) leave it alone, as they leave an attack of opportunity.
 
     _RIDER_TAG = "rider"
+    _SORCEROUS = "strike.sorcerous"                  # Feat loop b7-fixes
 
     def _riders_after(self, intent: Intent, outcome: "Outcome") -> tuple[list, list]:
         """(the intents the feats splice next, the outcomes they tell without a roll)."""
@@ -12979,6 +14030,23 @@ class Engine:
                                        f"{foe.name} on it (Hamatula Strike)",
                             "params": {"full_attack": False, "reaction": "hamatula-strike",
                                        "manoeuvre": "grapple"}})
+            # Feat loop b7-fixes: Sorcerous Strike (UC): "If you make a successful unarmed
+            # strike against an opponent ... you can spend a swift action to deliver the
+            # effects of the chosen bloodline power to that opponent. Doing so provokes no
+            # attacks of opportunity." The power the feat names rides its tag; its use is
+            # spliced `delivered` (no touch roll of its own: the fist already landed).
+            fist = (hit and not params.get("manoeuvre") and not foe.is_down
+                    and str(w.get("name") or "").lower().startswith("unarmed strike"))
+            power = next((t[len(self._SORCEROUS) + 1:] for t in actor.standing_tags()
+                          if t.startswith(self._SORCEROUS + ".")), "") if fist else ""
+            if power and self._spend_swift(actor, False, "Sorcerous Strike") is None:
+                out.append({"op": "use_ability", "actor": actor.ref, "target": foe.ref,
+                            "id": f"{intent.id}-sorcerous",
+                            "visibility": "player" if actor.is_pc else "hidden",
+                            "because": f"{actor.name} drives the bloodline's power through "
+                                       f"the blow (Sorcerous Strike)",
+                            "params": {"ability": power, "to": foe.ref,
+                                       "reaction": "sorcerous-strike", "delivered": True}})
             # Drag Down (UC): "Whenever an opponent successfully trips you, you can attempt
             # to trip that opponent as an immediate action."
             if params.get("manoeuvre") == "trip" and foe.ref in trip_by \
@@ -13186,8 +14254,8 @@ class Engine:
             m = MANEUVERS[key]
             limit = m.get("size_limit")
             try:
-                if limit is not None and order.index(defender.size or "medium") - order.index(
-                        actor.size or "medium") > int(limit):
+                if limit is not None and order.index(self._maneuver_size(defender)) \
+                        - order.index(self._maneuver_size(actor)) > int(limit):
                     continue
             except ValueError:
                 pass
@@ -13494,6 +14562,8 @@ class Engine:
         if (raw.get("params") or {}).get("mode") == "splash":
             return None
         intent = _intent_from_dict(raw)
+        if maneuver_feats.reach_waived(intent):          # feat loop b5: Body Shield
+            return None
         actor = self.scene.actors.get(intent.actor or "")
         targets = intent.targets()
         defender = self.scene.actors.get(targets[0]) if targets else None
@@ -13514,10 +14584,20 @@ class Engine:
             # made" — laid before the reach is measured, so the closing step and the blow
             # both see the longer reach; its tell rides the blow (`lunge_tell`, code only).
             said = self._lay_attack_stances(actor, ("lunge",), defender=defender)
+            # Feat loop b6-partials: Monkey Lunge's "As a standard action, you can use the
+            # Lunge feat ... without suffering a penalty to your AC" — a lunge on a single
+            # attack carries a child tag its document asks. shortcut: a full attack cut to
+            # one blow by a closing step below still reads as full; upgrade if it matters.
+            if not intent.params.get("full_attack"):
+                actor.apply_effect(ActiveEffect(
+                    name="lunging standard", kind="buff", key="lunging standard",
+                    source="Lunge", origin="rule:lunging", duration="rounds",
+                    rounds_left=1, tags=states.tags_for("lunging standard")))
             raw["params"] = dict(raw.get("params") or {}, lunge_tell=" ".join(said))
             intent = _intent_from_dict(raw)
+        # Feat loop b6-rules: a readied charge (Rhino Charge) walks too.
         if (intent.params.get("charge") or intent.params.get("spring_attack")) \
-                and not intent.params.get("reaction"):
+                and intent.params.get("reaction") in (None, "", "readied"):
             return self._charge_before(raw, intent, actor, defender, weapon_key)
         found = self._closing_step(intent, actor, defender, weapon_key)
         if found is None:
@@ -13628,6 +14708,24 @@ class Engine:
                     f"first of the full attack, not a later one.")
         return ""
 
+    JANNI_TEMPEST = "maneuver.janni-tempest"
+
+    def _janni_follow(self, actor: Actor, defender: Actor | None, key: str) -> bool:
+        """Janni Tempest (UC): "While you are using the Janni Style feat, whenever you make
+        an unarmed attack and hit an opponent, you gain a +4 bonus on checks made to bull
+        rush or trip that opponent, as long as the combat maneuver is your next attack by
+        the end of your turn. You do not provoke an attack of opportunity from the target
+        of the maneuver." The round's last attack action hit that foe unarmed
+        (`Scene.last_hit`, which a miss clears), so this manoeuvre is the next attack.
+        Measured before (feat loop b6): no reader asked what the last blow hit."""
+        if defender is None or key not in ("bull rush", "trip") \
+                or not actor.has_state(self.JANNI_TEMPEST) \
+                or not actor.has_state("style.janni-style"):
+            return False
+        hit = self.scene.last_hit.get(actor.ref) or []
+        return len(hit) >= 3 and hit[0] == self.scene.round and hit[1] == defender.ref \
+            and str(hit[2]) in ("unarmed", "unarmed strike")
+
     def _resolve_maneuver(self, intent: Intent, actor: Actor, defender: Actor,
                           weapon_key: str, partial: dict) -> Outcome:
         """A combat manoeuvre: the same attack roll, with CMB instead of the attack
@@ -13650,6 +14748,8 @@ class Engine:
         self._ensure_encounter(intent.actor, intent.target)
 
         mods = list(actor.cmb_modifiers(key, defender=defender))
+        if self._janni_follow(actor, defender, key):
+            mods.append(Modifier(4, "Janni Tempest"))                 # feat loop b7-scoped
         # A manoeuvre standing in a later swing of a full attack is made at that swing's
         # bonus (CRB: "in place of a melee attack"): the iterative's -5, -10, -15.
         it = intent.params.get("iteration")
@@ -13695,7 +14795,8 @@ class Engine:
             if isinstance(loot, str):
                 return self._refuse(intent, loot)
 
-        flat_footed = self._flat_footed(defender) or self._unseen_attacker(defender, actor)
+        flat_footed = self._flat_footed(defender) or self._unseen_attacker(
+            defender, actor, melee=True)                    # feat loop b7-small
         cmd_mods = defender.cmd_modifiers(
             flat_footed, maneuver=str(intent.params.get("manoeuvre") or "") or None,
             attacker=actor)
@@ -13733,6 +14834,8 @@ class Engine:
                 roll = self._roll_or_suspend_stage(
                     intent, actor, mods, f"{m['name'].title()} (CMB)", cmd, partial,
                     state, "1d20",
+                    # Feat loop b4-maneuver: Tandem Trip's two dice, the better kept.
+                    twice=maneuver_feats.twice(self, actor, defender, key),
                 )
                 state["cmb"] = roll.as_dict()
             # A natural 20 always succeeds and a natural 1 always fails, whatever the
@@ -13848,6 +14951,9 @@ class Engine:
                     effects.append({"kind": "item_damage", "ref": defender.ref,
                                     "owner": defender.ref, "weapon": weapon["name"],
                                     **res})
+                    bits.extend(self._sunder_regains(
+                        actor, bool(res.get("broken") or res.get("destroyed"))
+                        and not was_broken, effects))
             cond = m.get("condition")
             if cond:
                 defender.add_condition(cond, source=f"{m['name']} by {actor.name}")
@@ -13878,13 +14984,26 @@ class Engine:
                 # one: a fist has nothing to let go of, and the tell used to drop "the
                 # weapon used for the disarm" whether or not there was a weapon, and
                 # then leave it in the hand.
-                if self._drops_in_hand(actor, weapon_key):
+                # Greater Whip Mastery (UC, feat loop b4-moves): "you never drop it due to a
+                # failed disarm or trip combat maneuver attempt".
+                kept = actor.has_state("weapon.whip.never-dropped") and "whip" in str(
+                    weapon_key or "").lower()
+                if self._drops_in_hand(actor, weapon_key) and not kept:
                     rec = self._let_go(actor, weapon_key)
                     bits.append(maneuver_text(m["backfire"], actor.name, defender.name,
                                               item=self._the(weapon_key)) + ".")
                     effects.append({"ref": actor.ref, "kind": "dropped",
                                     "item": weapon_key, "prop": rec["name"],
                                     "from": f"failed {m['name']}"})
+            # Feat loop b7-fixes: Cornugon Trip, "Failing at this attack does not knock you
+            # prone" — a thrown trip has no backfire, and a thrown weapon nothing to drop.
+            elif m.get("backfire") and margin <= -10 and intent.params.get("thrown"):
+                pass
+            # A trip weapon let go instead of falling (feat loop b4-maneuver).
+            elif m.get("backfire") and margin <= -10 and not rider \
+                    and maneuver_feats.backfire_spared(self, intent, actor, defender, key,
+                                                       weapon_key, bits, effects):
+                pass
             # Trip UMR: "If the attempt fails, the creature is not tripped in return."
             elif m.get("backfire") and margin <= -10 and not rider:
                 bits.append(maneuver_text(m["backfire"], actor.name, defender.name) + ".")
@@ -13894,6 +15013,20 @@ class Engine:
                     effects.append({"ref": actor.ref, "kind": "condition",
                                     "condition": back, "from": f"failed {m['name']}"})
 
+        # Feat loop b4-maneuver: what a held feat makes of this manoeuvre — a follow-up,
+        # a second trip, a streak kept (rules/maneuver_feats.py).
+        more = maneuver_feats.after(self, intent, actor, defender, key, verdict, weapon_key,
+                                    roll is not None)
+        effects.extend(more["effects"])
+        bits.extend(t for t in more["tells"] if t)
+        extra_rolls.extend(more["rolls"])
+        # Feat loop b7-fixes: a trip thrown (Cornugon Trip) leaves the hand like any throw.
+        if key == "trip" and intent.params.get("thrown") and roll is not None \
+                and weapon_key and actor.weapon(weapon_key).get("range_ft"):
+            landed = self._thrown_lands(actor, defender, weapon_key,
+                                        actor.weapon(weapon_key))
+            effects.extend(landed["effects"])
+            bits.append(landed["tell"])
         crossed = self._hp_state_effects(defender)
         effects.extend(crossed)
         return Outcome(
@@ -14211,12 +15344,22 @@ class Engine:
         prev = next((e for e in defender.effects if e.rounds_left and str(
             e.source or "").startswith(f"{m['name']} by ")), None)
         worse = self._DIRTY_WORSE.get(str(prev.key)) if prev is not None else None
+        payload: dict = {}
         if worse and actor.has_state("maneuver.dirty-trick.master"):
             rounds += int(prev.rounds_left or 0)
             defender.remove_effects(match=lambda e, p=prev: e is p)
             trick = worse
+            # "... or until the opponent uses a standard action to remove the condition"
+            # (feat loop b7-scoped: `_shake_off_trick` reads it).
+            payload["worsened"] = True
+        elif prev is not None and intent.params.get("reaction") == \
+                "improved-underhanded-teamwork":
+            # "If the foe uses an action to remove the first condition, it also removes
+            # the condition imposed by your immediate action" (feat loop b7-scoped).
+            payload["rides_with"] = str(prev.key)
         defender.add_condition(trick, rounds=rounds,
-                               source=f"{m['name']} by {actor.name}")
+                               source=f"{m['name']} by {actor.name}",
+                               origin=self.DIRTY_TRICK, payload=payload or None)
         return (say(m["effect"], False, trick=trick,
                     rounds=f"{rounds} round{'' if rounds == 1 else 's'}"), [],
                 [{"ref": defender.ref, "kind": "condition", "condition": trick,
@@ -14301,11 +15444,69 @@ class Engine:
         if not self._both_on_the_map(actor, defender):
             return self._unmapped(m, actor, defender, want, say, breaks_reach=True)
         before = self.scene.positions[defender.ref]
-        moved = self._push_line(defender.ref, self._heading(actor.ref, defender.ref),
-                                want)
+        step = self._heading(actor.ref, defender.ref)
+        moved = self._push_line(defender.ref, step, want)
         done = [self._moved(defender.ref, before, m)] if moved else []
-        return (self._moved_clause(m, say, moved, want,
-                                   done[0]["feet"] if done else 0), [], done)
+        clause = self._moved_clause(m, say, moved, want, done[0]["feet"] if done else 0)
+        if moved < want and m.get("name") == "bull rush":
+            slam, said = self._bull_rush_slam(actor, defender, step)
+            done.extend(slam)
+            clause += said
+        return (clause, [], done)
+
+    BULL_RUSH_SLAM = "bull_rush.slam"               # feat loop b7-small, its document's tag
+
+    @staticmethod
+    def _feat_use_holds(actor, tag: str) -> bool:
+        """Whether the state a feat's activated use asks (`requires` on its document in
+        content/class-abilities, the feat named by its `feat`) holds on the bearer — for
+        a feat whose other clause works under the same state (Raging Throw's "While
+        raging"). Read off the documents of the feats granting `tag`, never a name."""
+        from . import class_abilities, feats as feats_mod
+
+        granting = {d["id"] for d in (feats_mod.document(f) for f in actor.feats or ())
+                    if d and tag in (d.get("tags") or ())}
+        wants = [q for kind in class_abilities.documents().values()
+                 for doc in kind.get("abilities") or ()
+                 if str(doc.get("feat") or "") in granting
+                 for q in doc.get("requires") or ()]
+        return all(actor.has_state(str(q)) for q in wants)
+
+    def _bull_rush_slam(self, actor, defender, step) -> tuple[list[dict], str]:
+        """Raging Throw (UC): "if you bull rush an opponent into a square another creature
+        occupies or into a solid object, the opponent and the creature or object take
+        bludgeoning damage equal to your Strength modifier + your Constitution modifier"
+        — while raging, as the feat's first sentence holds. The blocking square is the
+        one the push could not enter (`_push_line` stops at wall or somebody); a wall
+        has no hit points here, so only a creature beside the opponent is hurt with it.
+        Feat loop b7-small: before it the push stopped and nobody was hurt."""
+        from .grid import footprint
+
+        if not actor.has_state(self.BULL_RUSH_SLAM) or not self._feat_use_holds(
+                actor, self.BULL_RUSH_SLAM):
+            return [], ""
+        n = actor.ability_mod("str") + actor.ability_mod("con")
+        if n <= 0:
+            return [], ""
+        from . import feats as feats_mod
+
+        feat = next(d for d in (feats_mod.document(f) for f in actor.feats or ())
+                    if d and self.BULL_RUSH_SLAM in (d.get("tags") or ()))
+        origin = f"rule:feat-{feat['id']}"
+        here = self.scene.positions[defender.ref]
+        nxt = (here[0] + step[0], here[1] + step[1])
+        ahead = set(footprint(nxt, defender.size))
+        struck = [defender] + [
+            who for ref, who in self.scene.actors.items()
+            if ref not in (defender.ref, actor.ref) and ref in self.scene.positions
+            and ahead & set(footprint(tuple(self.scene.positions[ref][:2]), who.size))]
+        out = []
+        for who in struck:
+            hit = self._apply_damage(who, n, "bludgeoning")
+            hit["origin"] = origin
+            out.append(hit)
+        names = _and_list([w.name for w in struck])
+        return out, f"; the slam hurts {names} for {n} bludgeoning each ({feat['name']})"
 
     def _outcome_drag(self, m, intent, actor, defender, margin, weapon_key, loot, say):
         want = 1 + max(0, margin) // 5
@@ -15138,6 +16339,7 @@ class Engine:
             healed = 0
         else:
             healed = target.heal(amount)
+            healed += self._fast_healer(target, healed, intent.origin)
         nl_healed = nl_before - target.nonlethal
         temp_banked = sum(p.amount for p in target.temp_pools) - temp_before
         # The dying stop dying: back to 0 or above they wake (disabled at exactly 0), and
@@ -15731,6 +16933,8 @@ class Engine:
         points = obj.hp_max - obj.hp
         hours = points * int(r["hours_per_point"])
         cost_gp = round(tradecraft.price_gp(owner, name) * float(r["cost_fraction"]), 2)
+        # Feat loop b4-maneuver: Field Repair mends a broken thing with no raw material.
+        cost_gp = maneuver_feats.field_repair_cost(actor, obj, cost_gp)
         cost_cp = int(round(cost_gp * 100))
         if goods.in_copper(actor.purse) < cost_cp:
             return self._refuse(
@@ -16230,6 +17434,14 @@ class Engine:
         ref = intent.params.get("who") or intent.actor
         actor = self.scene.get(ref)
         target = tuple(intent.params["square"])
+        # Feat loop b7-moves: a rider's walk is the steed's (`bodyskills.ridden_move`), so
+        # it is weighed against the steed's speed and body, never the rider's.
+        if actor is not None and not intent.params.get("who"):
+            from . import bodyskills as _bs
+
+            steed = _bs.mount_of(self.scene, actor)
+            if steed is not None:
+                actor, ref = steed, steed.ref
 
         if not self.scene.has_grid:
             raise IntentError(
@@ -16251,6 +17463,12 @@ class Engine:
         # (ID=179). So the squares it is going TO are not taken for it; the squares on
         # the way still are (`position.occupancy_toward` says why).
         if gridmod.enters_occupied(actor.size):
+            occupied -= set(gridmod.footprint(target, actor.size))
+        # Feat loop b7-moves: Swap Places — the ally's square is the mover's to enter.
+        from . import feat_moves as _fm
+
+        partner = _fm.swap_partner(self, actor, target)
+        if partner is not None:
             occupied -= set(gridmod.footprint(target, actor.size))
         if not grid.inside(target):
             raise IntentError(
@@ -16282,7 +17500,10 @@ class Engine:
         if start is None or not self.scene.in_encounter:
             return
 
-        budget = actor.speed_feet
+        # Feat loop b7-moves: a prone body crawls (5 ft, or half speed with Fast Crawl).
+        from . import feat_moves as _fm
+
+        budget = _fm.unsighted_budget(self, actor, _fm.crawl_budget(actor, actor.speed_feet))
         # The route is found on the floor plan, (x, y); a square on a raised level is
         # (x, y, z) — the map writes the level into every square above the ground — and
         # looking that up in the flat table refused EVERY move on a map with a raised
@@ -16293,20 +17514,27 @@ class Engine:
             # Straight up or down its own column: no floor to cross (`_move_cost` costs
             # the climb), and `reachable` omits the square you stand on.
             return
+        easy = self._easy_ft(actor)
         routes = grid.reachable(origin, budget, size=actor.size, occupied=occupied,
-                                swims=swims)
+                                swims=swims, easy_ft=easy)
         if flat in routes:
             return
         # Distinguish "too far" from "no way through". They lead to different next moves:
         # one wants a double move, the other wants a different route.
         anywhere = grid.reachable(origin, 10_000, size=actor.size, occupied=occupied,
-                                  swims=swims)
+                                  swims=swims, easy_ft=easy)
         if flat in anywhere:
+            # Feat loop b7-moves: a straight walk past a double move, as the turn's whole
+            # action, is the run (rules/feat_moves.py `run_refusal`).
+            from . import feat_moves as _fm
+
+            if _fm.run_refusal(self, actor, start, target, anywhere) is None:
+                return
             # The square this round's movement gets them nearest it, named and carried as
             # the fix: live 2026-11-12, told only the distance, the plan proposed a square
             # 45-55 ft off seven times running and the turn fell to narration.
             back = grid.reachable(flat, 10_000, size=actor.size, occupied=occupied,
-                                  swims=swims)
+                                  swims=swims, easy_ft=easy)
             toward = min((p for p in routes if p in back), default=None,
                          key=lambda p: (back[p], -routes[p], p))
             fix, said = None, ""
@@ -16883,7 +18111,8 @@ class Engine:
         DC 20 Swim check or take 1d6 points of nonlethal damage from fatigue" (CRB Swim).
         One copy for every long swim: the water beside a ship or in a lake hour on hour
         (`swim`), the swim out to a ship lying off (`_swim_out`), a wreck (`_wreck`)."""
-        margin, _ten = self._swim_margin(a, list(a.skill_modifiers("swim")),
+        margin, _ten = self._swim_margin(a, list(a.skill_modifiers(
+            "swim", ctx={"against": "swim_exhaustion"})),           # feat loop b7-small
                                          water.HOURLY_DC, rough, fight, what="Swim, an hour in")
         if margin >= 0:
             return []
@@ -16909,8 +18138,16 @@ class Engine:
         """
         tells: list[str] = []
         for a in list(self.scene.people.values()):
-            if not _drowning_ground(a) or a.has_state("state.down.dead"):
+            if not _airless(a) and (a.held_breath_rounds or a.drown_failures) \
+                    and not a.has_state("state.down.dead"):
+                # Air again — a chokehold let go (feat loop b7-small): the held breath
+                # is over, as surfacing ends it in `Scene.advance`; a body already gone
+                # limp keeps its rung (`drown_failures`) and its hit points.
+                a.held_breath_rounds = 0
                 continue
+            if not _airless(a) or a.has_state("state.down.dead"):
+                continue
+            choked = not _drowning_ground(a)
             limit = water.breath_rounds(a)
             if a.held_breath_rounds <= limit and not a.drown_failures:
                 continue
@@ -16942,7 +18179,8 @@ class Engine:
                 # file. The three laws hold the count here to a ceiling that may only
                 # fall, and they are right to.
                 tells.extend(f"{a.name} " + t for t in
-                             ["breathes water, and goes limp."])
+                             ["chokes for air, and goes limp." if choked
+                              else "breathes water, and goes limp."])
                 a.apply_hp_state()
                 continue
             # Past the first failure it is not a check any more, it is a countdown.
@@ -16950,11 +18188,13 @@ class Engine:
             if a.drown_failures == 2:
                 a.hp = -1
                 a.apply_hp_state()
-                tells.append(f"{a.name} is dying, and nobody down here can help them.")
+                tells.append(f"{a.name} is dying for want of air." if choked else
+                             f"{a.name} is dying, and nobody down here can help them.")
             else:
                 a.hp = -max(1, a.ability_score("con"))
                 a.apply_hp_state()
-                tells.append(f"{a.name} has drowned.")
+                tells.append(f"{a.name} has suffocated." if choked else
+                             f"{a.name} has drowned.")
         return tells
 
     def _resolve_dying(self, a: Actor) -> list[str]:
@@ -23001,7 +24241,7 @@ class Engine:
             intent, f"{do or 'that'} is not something to do to a ship. There is close, "
                     f"sheer off, ram, grapple, board and cruise.")
 
-    def _helm(self, people) -> tuple[str, list]:
+    def _helm(self, people, vehicle: str = "") -> tuple[str, list]:
         """(who, the modifiers) of the best hand at a helm among `people`: Profession
         (sailor), the vehicle rules' driving check for a ship (Ultimate Combat, Vehicles:
         the sailing ship's "Profession (sailor)"), or Wisdom for anybody untrained — "a
@@ -23009,11 +24249,14 @@ class Engine:
         from .sheet import IllegalSheet
 
         best = ("nobody", [])
+        # The driving check names its vehicle (feat loop b5-spells): Skilled Driver's "+4
+        # bonus on driving checks with your chosen vehicle".
+        drive = {"skill_use": "drive", "vehicle": str(vehicle or "").strip().lower()}
         for a in people:
             try:
-                mods = list(a.skill_modifiers("profession"))
+                mods = list(a.skill_modifiers("profession", ctx=drive))
             except IllegalSheet:
-                mods = list(a.ability_check_modifiers("wis"))
+                mods = list(a.ability_check_modifiers("wis", drive))
             if best[0] == "nobody" or sum(m.value for m in mods) > sum(m.value for m in best[1]):
                 best = (a.name, mods)
         return best
@@ -23043,13 +24286,13 @@ class Engine:
             rooms = {p.id for p in ships_mod.places_of(ours)}
             hands = [a for a in self.scene.people.values()
                      if a.at in rooms and not a.is_down]
-            mine, my_mods = self._helm(hands)
+            mine, my_mods = self._helm(hands, getattr(ours, "kind", ""))
             level = int(getattr(self.scene.pc(), "level", 1) or 1)
             row = npcs.choose(["pirate", "sailor"], level) or {}
             try:
                 master = instantiate(str(row.get("id") or "thug"), scene=self.scene,
                                      name="her master")
-                _them, their_mods = self._helm([master])
+                _them, their_mods = self._helm([master], getattr(theirs, "kind", ""))
             except Exception:  # noqa: BLE001 — no codex pirate: an untrained helm, +0
                 their_mods = []
             won = None
@@ -24093,13 +25336,19 @@ class Engine:
                 raise ValueError
         except (TypeError, ValueError):
             return self._refuse(intent, "hex_move needs `hex`: the hex's [q, r].")
-        # Below ground first, before the day's hours or the water (owner ask 2026-11-26 A4):
-        # from the tower's dungeon the travel-day refusal answered instead, and read on the
-        # page as a day on the road that never happened.
-        below = self._hex_held_below(pc)
-        if below:
-            return self._refuse(intent, below)
+        # Trapped first, before the day's hours or the water (owner ask 2026-11-26 A4: from
+        # the tower's dungeon the travel-day refusal answered instead, and read on the page
+        # as a day on the road that never happened). Owner ruling 2026-11-26: "Hex traveling
+        # should walk you out from anywhere unless you are in combat or trapped", so below
+        # ground the move walks up (after the roll, below) and only a body held fast or a
+        # way up that cannot be walked refuses here. Afloat or into the water, the water
+        # step asks the body its own way (a swimmer out cold "cannot swim"; a crewed ship
+        # sails on while her master sleeps), so the body is asked here only on land.
         dest = g.cell(*to)
+        on_land = dest["land"] and not self.afloat(g)[0]
+        held = (self._hex_trapped(pc) if on_land else "") or self._hex_held_below(pc)
+        if held:
+            return self._refuse(intent, held)
         far = hexes.distance(here, to)
         rides = self.party_rides()
         if far == 0:
@@ -24151,7 +25400,12 @@ class Engine:
             # Up out of the hex's site first, to the hex itself, the way the party went in:
             # said as coming out, not as a second arrival (playtest 2026-11-20 #4).
             up = hexes.place_doc(g, here[0], here[1], "")["id"]
-            site_name = self.here().name
+            # The site itself (the tower), not the room walked out of (the hall of pillars).
+            by = {p.id: p for p in self.places()}
+            site = by.get(self.scene.at or "") or self.here()
+            while site.parent in by and hexes.in_site(site.parent):
+                site = by[site.parent]
+            site_name = site.name
             self._hex_quiet.add(up)
             try:
                 walked = self._op_travel(Intent(
@@ -24165,6 +25419,9 @@ class Engine:
             tells.append(f"You come out of {site_name}. {walked.tell}".strip())
             effects.extend(walked.effects)
             self._journeyed = ""
+            stopped = self._hex_walk_out_stopped(intent, up, look, tells, effects)
+            if stopped is not None:
+                return stopped
         elif places_mod.setting_of(self.scene.at or "") != "outside":
             # Out through the town's own way out first, as any walk out goes.
             ring = self._ring(self.world.get(self.scene.location_id) if self.world else None, "")
@@ -24186,6 +25443,9 @@ class Engine:
             tells.append(walked.tell)
             effects.extend(walked.effects)
             self._journeyed = ""
+            stopped = self._hex_walk_out_stopped(intent, out.id, look, tells, effects)
+            if stopped is not None:
+                return stopped
         stop = here
         hours = 0
         rolls = [look]
@@ -24377,17 +25637,64 @@ class Engine:
         return Outcome(intent_id=intent.id, op="hex_move", rolls=rolls, effects=effects,
                        tell=tell, because=intent.because)
 
-    def _hex_held_below(self, pc) -> str:
-        """Why a hex move is refused from under the ground, naming the way up, or "".
+    # What holds a body where it is, asked of the tag families (law one): grappled, pinned,
+    # entangled and glued are `state.held`; paralyzed, stunned, helpless, petrified are
+    # `state.unable`; unconscious and the dead are `state.down`. The pit is asked first.
+    _HEX_HOLDS = ("state.down", "state.unable", "state.held")
 
-        Owner ask 2026-11-26 A4. PF1e moves at three scales (CRB, Movement: tactical,
-        local "for exploring an area", overland "for getting from place to place"); the
-        region map is the overland one, and a dungeon is walked at the local one. CRPGs
-        hand over to the world map only at an area's exit (Baldur's Gate's map edge,
-        Kingmaker's compass rose), roguelikes only by the up stairs, so the way out is
-        walked first. A site on the surface (the tower's own floors, the ruins' gate) is
-        still walked out of by the move itself, as playtest 2026-11-20 #4 built it."""
-        from . import hexes, places as places_mod
+    def _hex_trapped(self, pc) -> str:
+        """Why the PC cannot walk anywhere at all, naming what to do first, or "".
+
+        Owner ruling 2026-11-26: a hex move walks the party out "from anywhere unless you
+        are in combat or trapped". The fight is refused by the caller; this is the body."""
+        from . import dungeons as dungeons_mod
+
+        pit = dungeons_mod.in_pit(pc)
+        if pit is not None:
+            return (f"{pc.name} is at the bottom of the pit: climbing out is a DC "
+                    f"{pit['climb']} Climb check first, then choose the hex again.")
+        for tag in self._HEX_HOLDS:
+            if pc.has_state(tag):
+                if survival.asleep(pc) is not None:
+                    # The toll's sleep (`survival._fall_asleep`): until 0.5.2 the next click
+                    # walked the sleeper eight hours on.
+                    return (f"{pc.name} is asleep where they dropped and cannot walk "
+                            "anywhere: rest first, then choose the hex again.")
+                what = next((e.key for e in pc.effects
+                             if any(states.matches(t, tag) for t in e.tags)), "held fast")
+                if tag == "state.held":
+                    return (f"{pc.name} is {what} and cannot walk anywhere: get free of it "
+                            "first, then choose the hex again.")
+                return (f"{pc.name} is {what} and cannot walk anywhere until that has "
+                        "passed; then choose the hex again.")
+        return ""
+
+    def _hex_walk_out_stopped(self, intent, meant: str, look, tells, effects):
+        """The move's Outcome when the walk out stopped short of `meant` (a meeting, a
+        foe lying in wait, a shut door met on the way), else None: the journey never
+        starts from a dungeon room or a cellar. Before it, a walk out cut short went on
+        across the hexes from wherever it stopped."""
+        if self.scene.at == meant and not self.scene.in_encounter:
+            return None
+        tells.append(f"The walk out stops in {self.here().name}, before the journey begins.")
+        effects.append({"kind": "hex_walk", "to": [], "stopped": [], "hexes": 0,
+                        "why": "walk-out", "hours": 0, "origin": "rule:hex-walk"})
+        return Outcome(intent_id=intent.id, op="hex_move", rolls=[look], effects=effects,
+                       tell=" ".join(t for t in tells if t).strip(), because=intent.because)
+
+    def _hex_held_below(self, pc) -> str:
+        """Why the PC cannot walk up out from under the ground to start a hex move, or "".
+
+        Owner ruling 2026-11-26 ("walk you out from anywhere unless you are in combat or
+        trapped") replaced the 0.5.2 refusal (ask A4), which refused every hex move from
+        below. PF1e moves at three scales (CRB, Movement: local "for exploring an area",
+        overland "for getting from place to place"), and CRPGs and roguelikes hand over to
+        the world map at the area's exit; so the move walks that exit first, room by room
+        through `travel` (a minute a room, each door asked), and refuses only when the way
+        up cannot be walked: no route the engine knows, or a shut door on it. An empty
+        route is refused rather than walked, because `travel`'s floor for an empty route
+        is the single direct step that lifted the party out of the dungeon in 0.5.1."""
+        from . import dungeons as dungeons_mod, hexes, places as places_mod
 
         at = self.scene.at or ""
         if not self.scene.underground(at):
@@ -24407,19 +25714,18 @@ class Engine:
             ground = by[ground].parent
         if ground not in by:
             ground = top
-        if up is None or here is None:
-            return (f"{pc.name} is below ground, and the region map is walked from open "
-                    "ground: find the way back up first.")
-        hops = ([by[h].name for h in places_mod.route(list(by.values()), at, ground)]
-                or [by[ground].name])
-        if len(hops) == 1:
-            way = f"back up to {hops[0]}"
-        else:
-            through = hops[:-1]
-            said = through[0] if len(through) == 1 else (", ".join(through[:-1]) + " and " + through[-1])
-            way = f"back through {said} to {hops[-1]}"
-        return (f"{pc.name} is in {here.name}, below {up.name}, and the region map is walked "
-                f"from open ground. Leave first: {way}, then choose the hex again.")
+        route = places_mod.route(list(by.values()), at, ground) \
+            if up is not None and here is not None else ()
+        if not route:
+            return (f"{pc.name} is below ground with no way up the party knows of, and the "
+                    "region map is walked from open ground: find the way back up first.")
+        for a, b in zip((at,) + tuple(route), route):
+            shut = dungeons_mod.shut_line(self.scene, a, b)
+            if shut:
+                return (f"{pc.name} is in {here.name}, below {up.name}, and the way up is "
+                        f"shut between {by[a].name} and {by[b].name}. {shut} Then choose "
+                        "the hex again.")
+        return ""
 
     def _op_hex_enter(self, intent: Intent, partial: dict) -> Outcome:
         """Into the site of the hex the party stands in, once it has been spotted: the
@@ -25245,6 +26551,13 @@ class Engine:
             woken = self._slap_awake(intent, target, key)
             if woken is not None:
                 return woken
+            # Feat loop b7-moves: getting up in a fight is a move action (Monkey Style's
+            # swift on DC 20 Acrobatics; rules/feat_moves.py `stand_up`).
+            from . import feat_moves as _fm
+
+            stood, stood_rolls, stood_said = _fm.stand_up(self, intent, target)
+            if stood is not None:
+                return stood
             gone = target.remove_effects(kind="condition",
                                          match=lambda e: e.key == key)
             named = CONDITIONS.get(key, {}).get("name", key).lower()
@@ -25252,8 +26565,9 @@ class Engine:
                 intent_id=intent.id, op="condition",
                 effects=[{"ref": target.ref, "kind": "condition", "condition": key,
                           "ends": True} for _ in gone],
+                rolls=list(stood_rolls),
                 tell=(f"{target.name} is no longer {named}." if gone
-                      else f"{target.name} was not {named}."),
+                      else f"{target.name} was not {named}.") + stood_said,
                 because=intent.because)
 
         if self._when_spares(target, intent.params.get("when")):
@@ -25272,9 +26586,10 @@ class Engine:
         # with undead traits become unkillable, immune to the very condition that
         # records their death. The op is where an outside effect asks to impose
         # something; the applicator is the engine's own hand.
-        blocked = states.immunity_blocks(
-            target.immunities, key,
-            intent.params.get("descriptors") or ())
+        # `immune_to`, not the printed list alone (feat loop b4): a gray ooze prints no
+        # "ooze traits" and no Int score, and a charm landed on it.
+        blocked = states.immune_to(
+            target, "", key, intent.params.get("descriptors") or ())
         if blocked:
             # A refusal, not a raise: the schema may require the op the GM declared.
             return Outcome(
@@ -25506,7 +26821,13 @@ class Engine:
         """The defender's save against a rider, the engine's roll (an NPC's intent: hidden,
         as `_distraction` and `_magic_gate` roll theirs), kept in the attack's rolls, and
         the words the tell quotes: "Fortitude 9 against DC 13"."""
-        ctx = {**({"against": against} if against else {}),
+        from . import feat_events
+
+        # `against` may be several words (feat loop b7-scoped: `effectspec.harm_words`).
+        said = (against,) if isinstance(against, str) else tuple(against or ())
+        words = tuple(w for w in said + ("hag_or_witch" if feat_events.is_hag_or_witch(
+            attacker) else "",) if w)
+        ctx = {**({"against": words if len(words) > 1 else words[0]} if words else {}),
                **({"attacker_actor": attacker} if attacker is not None else {})}
         roll = self.dice.d20(defender.save_modifiers(save, ctx or None),
                              label=label, visibility="hidden")
@@ -25541,7 +26862,8 @@ class Engine:
         if key not in MANEUVERS:
             return []
         try:
-            gap = SIZE_ORDER.index(defender.size) - SIZE_ORDER.index(actor.size)
+            gap = SIZE_ORDER.index(self._maneuver_size(defender)) \
+                - SIZE_ORDER.index(self._maneuver_size(actor))     # feat loop b7-scoped
         except ValueError:
             gap = 0
         if rule.get("any_size"):
@@ -25708,6 +27030,7 @@ class Engine:
         dc = self._printed_dc(actor, rule)
         made, said = self._rider_save(defender, save, dc,
                                       f"{SAVES[save]} save against {word}", state,
+                                      against=effectspec.harm_words(cond),  # b7-scoped
                                       attacker=actor)
         if made:
             return [{"effect": {"ref": defender.ref, "kind": "rider_resisted",
@@ -25720,7 +27043,9 @@ class Engine:
         state.setdefault("rolls", []).append(roll.as_dict())
         rounds = max(1, roll.total) * unit
         made_cond = defender.add_condition(cond, rounds, source=f"{actor.name}'s {word}",
-                                           origin=origin)
+                                           origin=origin,
+                                           payload=maneuver_feats.escape_payload(
+                                               actor, rule))           # feat loop b5
         name = CONDITIONS.get(cond, {}).get("name", cond).lower()
         return [{"effect": {"ref": defender.ref, "kind": "condition", "condition": cond,
                             "rounds_left": made_cond.rounds_left, "from": word,
@@ -25758,6 +27083,7 @@ class Engine:
         blow = (state.get("blows") or [{}])[-1]
         ctx.update({c: True for c in choices})
         ctx["critical"] = bool(state.get("crit"))
+        ctx["charge_energy"] = tuple(state.get("charge_energy") or ())  # feat loop b5
         ctx["nonlethal"] = bool(blow.get("nonlethal"))
         ctx["weapon"] = dict(ctx["weapon"], shield_bash=bool(weapon.get("shield_bash")))
         dealt = next((int(e.get("amount") or 0) for e in reversed(state.get("effects") or ())
@@ -25779,6 +27105,12 @@ class Engine:
                 out.extend(self._rider_bleed(intent, actor, defender,
                                              {"amount": "2d6", "rider": "torn flesh"},
                                              "rule:feat-boar-style", state))
+                # Boar Ferocity (UC): "While using Boar Style, whenever you tear an
+                # opponent's flesh, you can spend a free action to make an Intimidate check
+                # to demoralize that opponent" — taken, as the free demoralizes are
+                # (`_free_demoralize`, feat loop b7-scoped).
+                if actor.has_state(self.DEMORALIZE_ON_TEAR) and not defender.is_down:
+                    out.extend(self._free_demoralize(actor, [defender], "Boar Ferocity"))
         seen: set[str] = set()
         for raw in actor.feats:
             doc = feats_mod.document(raw)
@@ -25817,11 +27149,12 @@ class Engine:
     # document's tag, asked with `has_state` — never the feat's name.
     DEMORALIZE_ON_POWER_HIT = "demoralize.on-hit.power-attack"     # Cornugon Smash
     DEMORALIZE_ON_DROP = "demoralize.on-drop"                      # Dreadful Carnage
+    DEMORALIZE_ON_TEAR = "demoralize.on-tear"          # Boar Ferocity (feat loop b7-scoped)
     TWO_WEAPON_REND = "two_weapon.rend"                            # Two-Weapon Rend
     IMPACT_CRITICAL = "critical.ranged.impact"                     # Impact Critical Shot
 
     def _feat_after_hit(self, actor: Actor, defender: Actor, weapon: dict, power: bool,
-                        hand: str, state: dict) -> list[dict]:
+                        hand: str, state: dict, push: bool = False) -> list[dict]:
         """A held feat's free action once a blow has landed (feat loop b2, 2026-11-22).
 
         - Cornugon Smash (Cheliax): "When you damage an opponent with a Power Attack, you
@@ -25881,6 +27214,9 @@ class Engine:
                             "tell": f"{actor.name}'s two blades rend {defender.name} for "
                                     f"{more['amount']} more (Two-Weapon Rend)."})
         if state.get("crit") and weapon.get("category") == "ranged" \
+                and actor.has_state(self.IMPACT_CRITICAL) and defender.hp > 0 and push:
+            out.extend(self._impact_push(actor, defender, int(state.get("confirm_total") or 0)))
+        elif state.get("crit") and weapon.get("category") == "ranged" \
                 and actor.has_state(self.IMPACT_CRITICAL) and defender.hp > 0:
             total = int(state.get("confirm_total") or 0)
             cmd = defender.cmd()
@@ -25901,6 +27237,44 @@ class Engine:
                             "tell": f"{defender.name} takes the shot's impact standing "
                                     f"({total} against CMD {cmd})."})
         return out
+
+    def _impact_push(self, actor: Actor, defender: Actor, total: int) -> list[dict]:
+        """Impact Critical Shot's other half (APG): "you can push your opponent back as if
+        from the bull rush combat maneuver ... If you choose to bull rush, you cannot move
+        with the target" — declared with the shot (`impact_bull_rush`), the confirmation
+        roll against the bull rush CMD, the bull rush's own size limit and its push
+        (`_outcome_push`, 5 feet and 5 more per 5 it beats the CMD). Feat loop b7-small:
+        before it, the shot always tripped."""
+        from .tables import SIZE_ORDER
+
+        m, origin = MANEUVERS["bull rush"], "rule:feat-impact-critical-shot"
+        order = list(SIZE_ORDER)
+        try:
+            too_big = m.get("size_limit") is not None and order.index(
+                defender.size or "medium") - order.index(actor.size or "medium") \
+                > int(m["size_limit"])
+        except ValueError:
+            too_big = False
+        cmd = sum(x.value for x in defender.cmd_modifiers(
+            self._flat_footed(defender), maneuver="bull rush", attacker=actor))
+        if too_big or total <= cmd:
+            return [{"effect": {"ref": defender.ref, "kind": "rider_resisted",
+                                "rider": "impact", "origin": origin},
+                     "tell": f"{defender.name} takes the shot's impact standing "
+                             f"({total} against CMD {cmd})."}]
+
+        def say(template: str, capital: bool = True, **values) -> str:
+            return maneuver_text(template, actor.name, defender.name, capital=capital,
+                                 **values)
+
+        clause, _extra, done = self._outcome_push(m, None, actor, defender, total - cmd,
+                                                  None, None, say)
+        for d in done:
+            d.setdefault("origin", origin)
+        return [{"effect": done[0] if done else {"ref": defender.ref, "kind": "rider",
+                                                 "rider": "impact", "origin": origin},
+                 "tell": f"The shot's impact ({total} against CMD {cmd}) drives "
+                         f"{defender.name} back: {clause}."}]
 
     def _free_demoralize(self, actor: Actor, foes: list, why: str) -> list[dict]:
         """One Intimidate roll, read against each foe with its own size terms and DC (CRB
@@ -25983,7 +27357,9 @@ class Engine:
                          f"of opportunity for a round."}]
 
     # A critical feat's tag (its document's), in the order the book's riders are written.
-    CRITICAL_FEATS: ClassVar[tuple] = ("critical.bleeding", "critical.crippling")
+    CRITICAL_FEATS: ClassVar[tuple] = ("critical.bleeding", "critical.crippling",
+                                       # Feat loop b4-combat: the condition criticals.
+                                       *strike_feats.TAGS)
 
     def _critical_feat(self, actor: Actor, defender: Actor, weapon: dict) -> list[dict]:
         """A critical feat's rider on a confirmed critical hit (feat loop b1, 2026-11-22).
@@ -26059,6 +27435,7 @@ class Engine:
                                 f"speed for {rounds} round{'s' if rounds != 1 else ''}"
                                 + (f" (Fortitude {roll.total} against {dc} shortens it)."
                                    if saved else f" (Fortitude {roll.total} against {dc})." )})
+        out += strike_feats.critical_riders(self, actor, defender, held)   # feat loop b4
         return out
 
     def _rider_bleed(self, intent: Intent, actor: Actor, defender: Actor, rule: dict,
@@ -26087,15 +27464,24 @@ class Engine:
                                 "stacked": False, "origin": origin},
                      "tell": f"{actor.name} opens another wound on {defender.name}; it "
                              f"bleeds no worse than it already does."}]
+        tick = {"per": "round", "damage": amount, "damage_type": "untyped"}
+        # Feat loop b7-small: a bleed that runs a counted number of turns (Tiger Style's
+        # "at the start of his next two turns"), counted by the executor's `times_left`
+        # as a burn is — the round's tick runs before it, so a clock would end it early.
+        times = int(rule.get("times") or 0)
+        if times:
+            tick["times_left"] = times
         defender.apply_effect(ActiveEffect(
             name="Bleed", kind="condition", key="bleed", source=f"{actor.name}'s bleed",
             origin=origin, tags=states.tags_for("bleed"),
             payload={"stopped_by": "a DC 15 Heal check or any magical healing"},
-            periodic=[{"per": "round", "damage": amount, "damage_type": "untyped"}]))
+            periodic=[tick]))
+        span = (f"for {times} round{'' if times == 1 else 's'}, or" if times else "until")
         return [{"effect": {"ref": defender.ref, "kind": "condition", "condition": "bleed",
-                            "per_round": amount, "origin": origin},
+                            "per_round": amount, "origin": origin,
+                            **({"times": times} if times else {})},
                  "tell": f"{actor.name} leaves {defender.name} bleeding: {amount} damage "
-                         f"a round until a DC 15 Heal check or magical healing stops it."}]
+                         f"a round {span} a DC 15 Heal check or magical healing stops it."}]
 
     def _rider_burn(self, intent: Intent, actor: Actor, defender: Actor, rule: dict,
                     origin: str, state: dict) -> list[dict]:
@@ -26269,20 +27655,40 @@ class Engine:
 
     def _rider_energy_drain(self, intent: Intent, actor: Actor, defender: Actor,
                             rule: dict, origin: str, state: dict) -> list[dict]:
-        """Energy drain is NOT applied, and says so (as a record, not a tell: nothing
-        happened to the body). A negative level moves eight numbers at once — every
-        attack, save, skill and ability check, CMB and CMD, five hit points, a caster
-        level — and `effectspec`'s `negative_level` type records the owner-level decision
-        that applying seven of them is worse than applying none. Its immunity is still
-        asked, so the record is right about who it could never have touched."""
+        """Energy drain (UMR), applied since feat loop b7-small (rules/drain.py): the
+        printed negative levels, "twice the listed number" on a confirmed critical, each
+        its own effect with the one Fortitude save a day on (the printed DC, else 10 + half
+        racial HD + Charisma, `_printed_dc`) — "a failure makes it permanent" — and "a
+        draining creature gains 5 temporary hit points for each negative level it
+        inflicts", "for a maximum of 1 hour". Its immunity is asked first. Before it the
+        rider was a record saying negative levels were not applied."""
+        from . import drain
+
         blocked = states.immune_to(defender, "energy drain")
-        return [{"effect": {"ref": defender.ref, "kind": "rider_unsupported",
-                            "rider": "energy drain", "levels": rule.get("levels"),
-                            "dc": rule.get("dc"), "origin": origin,
-                            "why": (f"immune ({blocked})" if blocked else
-                                    "negative levels are not applied by the engine "
-                                    "(effectspec negative_level, engine=False)")},
-                 "tell": ""}]
+        if blocked:
+            return [{"effect": {"ref": defender.ref, "kind": "rider_refused",
+                                "rider": "energy drain", "origin": origin,
+                                "why": f"immune ({blocked})"},
+                     "tell": f"{defender.name} is untouched by the drain."}]
+        levels = str(rule.get("levels") or "1").strip()
+        if "d" in levels:
+            roll = self.dice.roll(levels, label=f"Energy drain ({levels} negative levels)",
+                                  visibility="hidden")
+            state.setdefault("rolls", []).append(roll.as_dict())
+            n = roll.total
+        else:
+            n = int(levels) if levels.isdigit() else 1
+        n = max(1, n) * (2 if state.get("crit") else 1)
+        recs = drain.lay(defender, n, self._printed_dc(actor, rule),
+                         f"{actor.name}'s energy drain", origin, once=True)
+        if not actor.is_dead:
+            actor.gain_temp_hp(5 * n, source=f"{defender.name}'s drained life",
+                               rounds=600, origin=origin)
+        out = [{"effect": r, "tell": ""} for r in recs[1:]]
+        return [{"effect": recs[0] if recs else {"ref": defender.ref, "kind": "rider",
+                                                 "rider": "energy drain", "origin": origin},
+                 "tell": drain.said(recs, defender.name)
+                 + f" {actor.name} feeds on it ({5 * n} temporary hit points)."}] + out
 
     _RIDERS: ClassVar[dict] = {
         "maneuver": _rider_maneuver,
@@ -26478,6 +27884,21 @@ class Engine:
                                 f"DC {dc})"})
         return out
 
+    def _rider_rounds(self, actor: Actor, rule: dict) -> int:
+        """A feat rider's rounds: an int, a formula over the sheet, plus `rounds_roll`
+        dice (feat loop b7-scoped: Dragon Ferocity's "1d4 + your Strength bonus")."""
+        from . import resources
+
+        raw = rule.get("rounds") or (0 if rule.get("rounds_roll") else 1)
+        try:
+            n = int(raw) if not isinstance(raw, str) else resources.evaluate(raw, actor)
+        except resources.FormulaError:
+            n = 1
+        if rule.get("rounds_roll"):
+            n += self.dice.roll(str(rule["rounds_roll"]), label=f"{rule.get('rider')}: "
+                                f"rounds", visibility="hidden").total
+        return max(1, int(n))
+
     def _rider_condition(self, intent: Intent, actor: Actor, defender: Actor,
                          rule: dict, origin: str, state: dict) -> list[dict]:
         """A condition the hit itself lays, no save (feat loop b2): Footslasher's "if you
@@ -26493,7 +27914,7 @@ class Engine:
             return [{"effect": {"ref": defender.ref, "kind": "rider_refused",
                                 "rider": rule["rider"], "why": "already", "origin": origin},
                      "tell": ""}]
-        rounds = int(rule.get("rounds") or 1)
+        rounds = self._rider_rounds(actor, rule)
         defender.add_condition(key, rounds, source=f"{actor.name}'s {rule['rider']}",
                                origin=origin)
         return [{"effect": {"ref": defender.ref, "kind": "condition", "condition": key,
@@ -26590,6 +28011,8 @@ class Engine:
         "condition": _rider_condition,
         "ally_swing": _rider_ally_swing,
         "free_swing": _rider_free_swing,
+        # Feat loop b5-maneuver: Efreeti Stance's "Reflex save ... or catch on fire".
+        "catch_fire": maneuver_feats.rider_catch_fire,
     }
 
     def _natural_riders(self, actor: Actor, defender: Actor,
@@ -27700,6 +29123,15 @@ class Engine:
         w = actor.weapon(key)
         ranged = w.get("category") == "ranged" or bool(params.get("thrown"))
         said = {c: c.replace("_", " ").title() for c in declared}
+        why = feat_events.choice_refusal(actor, w, declared, params)    # feat loop b3
+        if why:
+            return why
+        why = strike_feats.choice_refusal(actor, w, declared, params)   # feat loop b4
+        if why:
+            return why
+        why = maneuver_feats.choice_refusal(actor, w, declared, params)  # feat loop b4
+        if why:
+            return why
         for c in ("vital_strike", "cleave", "scorpion_style"):
             if c in declared and full:
                 return (f"{said[c]} is the attack action — one blow — and cannot ride a "
@@ -27727,8 +29159,10 @@ class Engine:
         if len(walks) > 1:
             return (f"{said[walks[0]]} and {said[walks[1]]} are each a whole round; choose "
                     f"one.")
+        from . import feat_moves as _fm      # feat loop b7-moves: Charging Hurler
+
         for c in walks + (["lunge"] if "lunge" in declared else []):
-            if ranged:
+            if ranged and not (c == "charge" and _fm.thrown_charge(actor, params)):
                 return f"{said[c]} is made with a melee weapon, not a {w['name']}."
         for c in walks:
             if full or params.get("manoeuvre") or params.get("coup_de_grace"):
@@ -27843,6 +29277,21 @@ class Engine:
         ("shield_of_swings", "shield of swings", "Shield of Swings",
          "{name} turns the great weapon into a wall of swings: softer blows, a harder "
          "guard until their next turn."),
+        # Feat loop b6-partials: Deadly Aim (CRB): "its effects last until your next
+        # turn". The terms stay the document's `choice`; the stance carries the option
+        # to the round's later ranged attacks (`_op_attack`).
+        ("deadly_aim", "deadly aim", "Deadly Aim",
+         "{name} takes aim for the heavier shot (Deadly Aim) until their next turn."),
+        # Feat loop b7-moves: Tiger Pounce (UC), Power Attack's penalty on AC instead;
+        # Power Attack's "until your next turn", the AC side carried by the stance.
+        ("tiger_pounce", "tiger pounce", "Tiger Pounce",
+         "{name} throws their weight behind the blow (Tiger Pounce), guard open until "
+         "their next turn."),
+        # Feat loop b7-fixes: Power Attack (CRB), "its effects last until your next turn";
+        # carried to attacks of opportunity (`_op_attack`) and manoeuvres (`cmb_modifiers`).
+        # The feat's name is its document's (an empty name here): the engine names none.
+        ("power_attack", "weighted blows", "",
+         "{name} puts their weight behind every blow until their next turn."),
     )
 
     @classmethod
@@ -27864,7 +29313,8 @@ class Engine:
             # and refreshed, said once.
             again = actor.has_state(states.tags_for(key)[0])
             actor.apply_effect(ActiveEffect(
-                name=key, kind="buff", key=key, source=name, origin=origin,
+                name=key, kind="buff", key=key, source=name or str(doc.get("name") or key),
+                origin=origin,
                 duration="rounds", rounds_left=1, tags=states.tags_for(key),
                 modifiers=cls._stance_terms(actor, choice, defender)))
             if not again:
@@ -27941,6 +29391,16 @@ class Engine:
                         "amount": defensive_dodge(actor, total=True),
                         "bonus_type": "dodge", "note": "total defense"}])
 
+    def _op_reload(self, intent: Intent, partial: dict) -> Outcome:
+        """A crossbow loaded (CRB): spliced before a shot, rules/reloading.py (b5-core)."""
+        from . import reloading
+
+        return reloading.op_reload(self, intent)
+
+    def _op_ready(self, intent: Intent, partial: dict) -> Outcome:
+        """Ready (CRB, Combat): the combat bar's, rules/readied.py (feat loop b5-core)."""
+        return readied.op_ready(self, intent)
+
     def _op_total_defense(self, intent: Intent, partial: dict) -> Outcome:
         """Total defense (CRB, Combat): "You can defend yourself as a standard action ...
         You can't combine total defense with fighting defensively or with the benefit of
@@ -27965,12 +29425,18 @@ class Engine:
         effect = self.total_defense_effect(actor)
         actor.apply_effect(effect)
         n = effect.modifiers[0]["amount"]
+        # Feat loop b6-rules: Stalwart's trade (rules/stalwart.py).
+        from . import stalwart as stalwart_mod
+
+        traded = stalwart_mod.convert(actor) if intent.params.get("stalwart") \
+            and stalwart_mod.held(actor) else []
         return Outcome(
             intent_id=intent.id, op="total_defense",
             effects=[{"ref": actor.ref, "kind": "condition", "condition": "total defense",
                       "rounds": 1, "origin": "rule:total-defense"}],
             tell=f"{actor.name} gives up attacking to guard (total defense): +{n} armour "
-                 f"class until their next turn, and no attacks of opportunity.",
+                 f"class until their next turn, and no attacks of opportunity."
+                 + "".join(" " + t for t in traded),
             because=intent.because)
 
     # Crane Wing's tags (its feat document's): the wing itself, and Crane Riposte's
@@ -28234,10 +29700,18 @@ class Engine:
             # Goblin Cleaver (ARG): "you may take your additional attacks against any
             # creature smaller than you that you threaten; your targets need not be
             # adjacent to one another" — the document's tag (feat loop b2).
+            # Feat loop b6-partials: Orc Hewer's "your size or smaller" and Giant Killer's
+            # "one size category larger than you or smaller" widen it — the largest
+            # `attack.cleave.any-smaller.upto-<steps>` the bearer's documents hold.
+            upto = max([-1] + [int(str(t).rsplit("-", 1)[-1])
+                               for t in actor.standing_tags()
+                               if str(t).startswith("attack.cleave.any-smaller.upto-")])
+            # Any square of the body, not only its anchor: a Large foe beside the bearer
+            # has its corner square 10 ft off.
             wider = actor.has_state("attack.cleave.any-smaller") \
-                and classfeatures.size_steps(actor, foe) < 0 \
-                and reactions_mod.threatens(self.scene, actor.ref,
-                                            self.scene.positions[ref], foe.size)
+                and classfeatures.size_steps(actor, foe) <= upto \
+                and any(reactions_mod.threatens(self.scene, actor.ref, sq, foe.size)
+                        for sq in grid_mod.footprint(self.scene.positions[ref], foe.size))
             if not wider and grid_mod.distance_between(
                     tuple(here), defender.size, tuple(self.scene.positions[ref]),
                     foe.size) > grid_mod.SQUARE_FT:
@@ -28811,7 +30285,14 @@ class Engine:
                                         f"and only someone trained in Use Magic Device can "
                                         f"{how} a {kind} of it anyway.", code="item_power")
         dc = 20 + item_cl if kind == "scroll" else 20
-        roll = self.dice.d20(actor.skill_modifiers("use magic device"),
+        # What the device is (feat loop b5-spells): Divine Deception's "Use Magic Device
+        # checks to use divine spell-trigger or spell completion items" — a scroll's own
+        # tradition, else the spell's (`spellitems.tradition_of`).
+        from . import spellitems as spellitems_mod
+
+        umd = {"against": (str(spec.get("tradition") or spellitems_mod.tradition_of(spell))
+                           + "_spell",)}
+        roll = self.dice.d20(actor.skill_modifiers("use magic device", ctx=umd),
                              label=f"Use Magic Device ({name}, DC {dc})", visibility=visible)
         rolls.append(roll.as_dict())
         if roll.total < dc:
@@ -28828,7 +30309,7 @@ class Engine:
         if kind == "scroll" and level > 0:
             ability = "int" if str(spec.get("tradition") or "") == "arcane" else "wis"
             if actor.ability_score(ability) < 10 + level:
-                second = self.dice.d20(actor.skill_modifiers("use magic device"),
+                second = self.dice.d20(actor.skill_modifiers("use magic device", ctx=umd),
                                        label=f"Use Magic Device, emulating "
                                              f"{ability.title()} {10 + level}",
                                        visibility=visible)
@@ -29250,6 +30731,11 @@ class Engine:
             off = alchemy_items.gone_off(rec, now)
             if off:
                 return self._refuse(intent, f"The {held.base} {off}. Nothing comes of it.")
+        # A sanguine elixir "lose[s] its potency 1 day after" it is made (feat loop
+        # b4-crafting, `rules/sanguine.py`): read off the jar and the clock, never stored.
+        if getattr(held, "craft", "") == "sanguine" and held.spoils_minute is not None                 and now >= int(held.spoils_minute):
+            return self._refuse(intent, f"The {held.base} has lost its potency: a sanguine "
+                                        f"elixir keeps a day. Nothing comes of it.")
 
         route = str(intent.params.get("route") or "").strip().lower()
         if how == "light":
@@ -30249,6 +31735,10 @@ class Engine:
                 return self._refuse(intent, f"{actor.name} cannot speak the words of "
                                             f"{spell.name}. Nothing is spent.",
                                     code="silenced")
+            # In an animal's shape (feat loop b3): Natural Spell's and Wild Speech's gate.
+            why = feat_events.shaped_casting_refusal(actor, spell)
+            if why:
+                return self._refuse(intent, why, code="shaped")
             barred = actor.barred_from_casting(arcane=armour_mod.is_arcane(actor))
             if barred is not None:
                 found = self._curse_said(actor, barred, found=True)
@@ -30282,6 +31772,12 @@ class Engine:
         dc = int(item["dc"]) if item else casting.save_dc(actor, level, spell)
         cl = int(item["cl"]) if item else casting.spell_caster_level(
             actor, spell, adjacent_allies=self._adjacent_allies(actor))
+        # Tenebrous Spell (Inner Sea Magic, aonprd 2026-11-26): "When you cast a tenebrous
+        # spell in darkness or dim light, the spell's effective caster level and any
+        # associated save DCs are increased by 1" — the light where the caster stands.
+        if not item and metamagic.flag(spell, "tenebrous") \
+                and self._caster_light(actor) in ("dark", "dim"):
+            cl, dc = cl + 1, dc + 1
         plan = spells_mod.casting_plan(spell, cl)
         dice = plan["dice"]
         # A spell of missiles (`spells.missiles_at`): its dice are one missile's, rolled
@@ -30387,11 +31883,20 @@ class Engine:
                     return deferred
 
             pool = source["pool"] or casting.slot_pool(level)
+            # Feat loop b5-core: a costly material component, on hand before anything is
+            # spent, and annihilated with the slot (rules/components.py).
+            from . import components as components_mod
+
+            if not item:
+                short = components_mod.refusal(actor, spell)
+                if short:
+                    return self._refuse(intent, short, code="no_component")
             # A cantrip or orison is "not expended when cast and may be used again" (AoN,
             # Wizard/Cleric/Druid; "do not consume any slots", Sorcerer/Bard). Measured
             # 2026-09-29: this spent "spell slot 0" per cast, and a level 5 wizard's Light
             # went 4, 3, 2, 1, 0 and was then refused. Nothing is spent, nothing unprepared.
             spent = {"ok": True} if casting.at_will(level) or item \
+                else self._spend_echo(actor, spell) if source.get("echo") \
                 else actor.spend_pool(pool, max(1, int(source.get("cost", 1) or 1)))
             if not spent["ok"]:
                 # The mid-list case, measured: six casts in one list PASS validation
@@ -30404,6 +31909,12 @@ class Engine:
                     intent, f"{actor.name} has no {pool} left, so {spell.name} is not "
                             f"cast. What was cast before it stands.", code="no_slots",
                     for_a_person=f"{actor.name} has no level {level} spell slots left.")
+            if not item:
+                gone = components_mod.spend(actor, spell)
+                if gone:
+                    state["effects"].append(gone)
+                    state["tells"].append(f"{actor.name} spends {gone['gp']} gp of costly "
+                                          f"components on {spell.name}.")
             # The prepared copy is spent with the slot — for every prepared caster, not
             # only the ones who prepare from a book (item 25).
             converted = ""
@@ -30412,6 +31923,8 @@ class Engine:
                 if source.get("key") and casting.prepared_count(actor, source["key"]) > 0:
                     # The copy in the slot that paid: ordinary, domain or school.
                     casting.unprepare(actor, source["key"], 1)
+                elif source.get("echo"):
+                    pass                 # Echoing Spell: no slot, no copy (`_spend_echo`)
                 else:
                     # Spontaneous conversion: the cure is cast and the prepared spell that
                     # paid for it is gone. Said out loud, because a player whose shield of
@@ -30485,6 +31998,10 @@ class Engine:
             # gestures), and asks none.
             if not item:
                 lost = self._concentrate(intent, actor, spell, level, state, pool)
+                if lost is not None:
+                    return lost
+                # Feat loop b5-core: a readied counterspell ruins it (rules/readied.py).
+                lost = readied.counterspell(self, intent, actor, spell, level, state, pool)
                 if lost is not None:
                     return lost
             # Cast INTO a spell storing weapon (`_store_spell`): the slot is spent and the
@@ -30590,7 +32107,14 @@ class Engine:
         # Worked out here, before spell resistance, because a turned cure is resisted:
         # "An undead creature can apply spell resistance" (CRB, Cure Light Wounds).
         turns = bool(dice) and spells_mod.turns_on_undead(spell, plan["kind"])
-        turned = {r for r in live if turns and self.scene.actors[r].has_state(states.UNDEAD)}
+        # Feat loop b7-fixes: one family (`states.NEGATIVE_HEALS`). An inflict turns on
+        # whoever negative energy heals — the undead, Necromantic Affinity, Death's
+        # Embrace (owner ruling 2026-11-09); a cure only on the `.spells` child, "as if
+        # you were an undead creature" (Necromantic Affinity; the undead hold it too).
+        mended_by = (states.NEGATIVE_HEALS if plan["kind"] == "damage"
+                     else states.NEGATIVE_HEALS_SPELLS)
+        turned = {r for r in live
+                  if turns and self.scene.actors[r].has_state(mended_by)}
         harmless = "harmless" in sr.lower()
         if spell.sr is True and (not harmless or (turned and plan["kind"] == "heal")):
             for ref in live:
@@ -30615,6 +32139,21 @@ class Engine:
                 state["tells"].extend(
                     f"{spell.name} does not touch {self.scene.actors[r].name}: immune "
                     f"to {why}." for r, why in warded.items())
+        # Feat loop b5-spells: a threnodic spell "has no effect on living creatures", a
+        # coaxing one "has no effect on other creature types" (`metamagic.only_reaches`).
+        kinds = metamagic.only_reaches(spell)
+        if kinds:
+            from .sheet import _is_of_kind
+
+            missed = [r for r in live
+                      if not _is_of_kind(self.scene.actors[r], "type", list(kinds))]
+            live = [r for r in live if r not in missed]
+            if missed and "reach_said" not in state:
+                state["reach_said"] = True
+                cast_effect["unreached"] = sorted(missed)
+                state["tells"].extend(
+                    f"The {metamagic.said(spell)} {spell.name} has no hold on "
+                    f"{self.scene.actors[r].name}." for r in missed)
         # A touch spell's attack roll (the spell's `touch_attack` document; leatherworking
         # plan §18.5): before it, shocking grasp landed on whoever it was aimed at and its
         # +3 against metal was read by nothing. The caster's roll, once per target, kept in
@@ -30748,12 +32287,22 @@ class Engine:
                 told = state.setdefault("turned_told", [])
                 if target.ref not in told:
                     told.append(target.ref)
+                    it = "it" if target.has_state(states.UNDEAD) else "them"
                     state["tells"].append(
-                        f"{target.name} is undead: {spell.name}'s "
-                        + ("positive energy harms it." if kind == "damage"
-                           else "negative energy mends it."))
+                        (f"{target.name} is undead: " if it == "it" else
+                         f"{target.name} answers to negative energy: ")
+                        + f"{spell.name}'s "
+                        + (f"positive energy harms {it}." if kind == "damage"
+                           else f"negative energy mends {it}."))
 
-            if save_kind:
+            # Feat loop b5-maneuver: Divert Harm's foe wrestled into the blast in the
+            # target's place (`maneuver_feats.divert_harm`): what the target takes, or None.
+            diverted = maneuver_feats.divert_harm(
+                self, target, spell, save_kind, save_effect, kind, amount, dtype,
+                bool(plan.get("area")), dc, state) if save_kind else None
+            if diverted is not None:
+                amount = diverted
+            if save_kind and diverted is None:
                 saved, save_roll = self._cast_save(intent, target, save_kind, dc, spell,
                                                    partial, state)
                 effect = save_effect
@@ -30794,6 +32343,7 @@ class Engine:
             if kind == "heal":
                 had = target.nonlethal
                 healed = target.heal(amount)
+                healed += self._fast_healer(target, healed, "spell:")
                 state["effects"].append({
                     "ref": target.ref, "kind": "heal", "amount": healed,
                     "rolled": amount, "hp_after": target.hp, "hp_max": target.hp_max,
@@ -30938,6 +32488,8 @@ class Engine:
                          "spared": dict(state.get("spared") or {}),
                          "area_measured": bool((state.get("area") or {}).get("measured"))})
         cast_ctx["buffs_said"] = {}
+        # Feat loop b6-rules: the copy's transforms, for Shadow Grasp (`_cast_light`).
+        cast_ctx["metamagic"] = tuple(getattr(spell, "metamagic_flags", None) or ())
         ran, said = self._run_specs(plan["riders"], cast_ctx)
         effects.extend(ran)
         tells.extend(said)
@@ -30945,6 +32497,31 @@ class Engine:
         for spec in plan["riders"]:
             if not self._executes(spec):
                 tells.append(effectspec.render(spec) + ".")
+        # Feat loop b6-rules: every effect this cast laid carries its caster level, the
+        # number a dispel check is made against (rules/dispel.py `stamp`).
+        from . import dispel as dispel_mod
+
+        if metamagic.flag(spell, "umbral"):
+            # Umbral Spell (ISM): "the creature or object affected radiates darkness in a
+            # 10-foot radius, reducing illumination similar to the effects of the darkness
+            # spell" — on each creature it reached, for the spell's own rounds.
+            for ref in [r for r in live if r in self.scene.actors] or [actor.ref]:
+                got, words = self._cast_light({"type": "darkness", "radius_ft": 10,
+                                               "steps": 1}, {**cast_ctx, "targets": [ref]})
+                effects.extend(got)
+                tells.extend(words)
+        dispel_mod.stamp(self.scene, actor, spell, cl, level, cast_ctx["origin"], live)
+        if metamagic.flag(spell, "linger"):                     # feat loop b7-fixes
+            got, words = self._linger(actor, spell, plan, dice, dc, state, live)
+            effects.extend(got)
+            tells.extend(words)
+        if metamagic.flag(spell, "bounce") and not item:
+            got, words, rolled = self._bounce(intent, actor, spell, cl, level, dc, live,
+                                              state)
+            effects.extend(got)
+            tells.extend(words)
+            state["rolls"].extend(rolled)
+        state["rolls"].extend(r.as_dict() for r in cast_ctx.pop("dispel_rolls", ()))
 
         # A spell that harms a foe it reached is an attack for invisibility's purposes —
         # "any spell targeting a foe or whose area or effect includes a foe" (CRB p.301),
@@ -31021,19 +32598,107 @@ class Engine:
                 save, {"against": effectspec.spell_against(spell)
                        + self._spell_source_words(caster, spell),
                        "attacker_actor": caster}) + list(extra)
-        roll = self._roll_or_suspend_stage(
-            intent, target, save_mods, f"{SAVES[save]} save against {spell.name}"
-            + (" again (persistent)" if again else ""), dc,
-            partial, state, "1d20", state_key="cast_state")
+        # The save a spell calls for carries luck too (feat loop b3: Exile's Path's
+        # reroll of "a Will save against an enchantment spell"); until then a cast's
+        # saves were the one save door no reroll reached.
+        self._luck_against = tuple(effectspec.spell_against(spell))
+        try:
+            roll = self._roll_or_suspend_stage(
+                intent, target, save_mods, f"{SAVES[save]} save against {spell.name}"
+                + (" again (persistent)" if again else ""), dc,
+                partial, state, "1d20", state_key="cast_state", kind=f"save.{save}")
+        finally:
+            self._luck_against = ()
         state["rolls"].append(roll.as_dict())
+        from . import spell_feats                       # Arcane School Spirit (b5-spells)
+
+        spell_feats.spend_school_mark(caster, target, spell)
         saved = d20_succeeds(roll, dc)
         self._judge(roll, saved)
+        saved = self._resolve_after_save(target, caster, spell, saved, state)
         # Half from full without parsing a tell: the saved flag only. The DC and total live
         # on the save's Roll, under its own visibility (§1.6 E12).
         state["effects"].append({"kind": "save", "ref": target.ref, "save": save,
                                  "saved": bool(saved)})
         done[key] = {"saved": bool(saved), "roll": roll.as_dict()}
         return saved, roll
+
+    STOIC = "fear.stoic"                          # Stoic's document tag (b4-other)
+    REBUTTAL = "rebuttal.exorcist"                # Exorcist's Rebuttal's
+
+    @staticmethod
+    def _steeled_tag(caster) -> str:
+        return f"immune.fear.from.{caster.ref}"
+
+    FOCUSED = "fear.shrugged.focused"            # Focused Discipline's document tag
+
+    def _fear_shrugged(self, target: Actor, caster: Actor, state: dict) -> None:
+        """Focused Discipline (feat loop b7-scoped): "Whenever a fear effect targets you
+        and fails to affect you (either because of a successful saving throw or because
+        of immunity to fear), you gain a +2 morale bonus on attack rolls, weapon damage
+        rolls, and CMB checks against the creature that attempted to use the fear affect
+        on you for 1 round." Laid scoped to the caster (`vs`), through the one
+        applicator. Before: the bonus was never laid (its not_yet)."""
+        if not target.has_state(self.FOCUSED) or caster is target:
+            return
+        target.remove_effects(match=lambda e: e.origin == "rule:feat-focused-discipline"
+                              and e.key == f"focused:{caster.ref}")
+        target.apply_effect(ActiveEffect(
+            name=f"focused against {caster.name}", kind="buff", key=f"focused:{caster.ref}",
+            source="Focused Discipline", origin="rule:feat-focused-discipline",
+            duration="rounds", rounds_left=1,
+            modifiers=[{"kind": "combat_mod", "target": t, "amount": 2,
+                        "bonus_type": "morale", "vs": caster.ref}
+                       for t in ("attack", "damage", "cmb")]))
+        state["tells"].append(f"{target.name} turns the fear back on {caster.name}: +2 to "
+                              f"attack, damage and manoeuvres against them for a round "
+                              f"(Focused Discipline).")
+
+    def _resolve_after_save(self, target: Actor, caster, spell, saved: bool,
+                            state: dict) -> bool:
+        """What a feat does once a save against a spell stands (feat loop b4-other).
+
+        * Stoic (ISWG): "If you successfully save against any fear effect, you are immune
+          to further fear effects from that source for 24 hours" — the success lays
+          `immune.fear.from.<caster>` for 14,400 rounds; a later fear from that caster
+          is saved whatever the die (its success branch, a partial save's, still lands:
+          shortcut, upgrade when a gate is told who cast it).
+        * Exorcist's Rebuttal (DHH): "If you use your Improved Iron Will feat to reroll a
+          Will save against a compulsion effect and successfully save against the
+          effect, the creature that created the effect ... takes 1d4 points of Wisdom
+          damage" — the reroll read off the luck this op told (`_luck_said`)."""
+        if caster is None:
+            return saved
+        against = set(effectspec.spell_against(spell))
+        if "fear" in against and target.has_state(self._steeled_tag(caster)):
+            state["tells"].append(f"{target.name} has faced {caster.name}'s fear before "
+                                  f"and it finds no hold (Stoic).")
+            self._fear_shrugged(target, caster, state)
+            return True
+        if "fear" in against and (saved or states.immune_to(target, "fear")):
+            self._fear_shrugged(target, caster, state)
+        if saved and "fear" in against and target.has_state(self.STOIC):
+            target.apply_effect(ActiveEffect(
+                name=f"steeled against {caster.name}", kind="situation",
+                key=f"steeled:{caster.ref}", source="Stoic", origin="feat:stoic",
+                duration="rounds", rounds_left=14400, tags=(self._steeled_tag(caster),)))
+            state["tells"].append(f"{target.name} is steeled against {caster.name}'s fear "
+                                  f"for a day (Stoic).")
+        rerolled = any(r.get("ref") == target.ref
+                       and r.get("origin") == "rule:feat-improved-iron-will"
+                       for r in self.__dict__.get("_luck_said") or ())
+        if saved and rerolled and "compulsion" in against \
+                and target.has_state(self.REBUTTAL) and caster is not target:
+            for o in self._run_within(self.validate([{
+                    "op": "ability_damage", "actor": target.ref, "target": caster.ref,
+                    "visibility": "hidden", "because": "Exorcist's Rebuttal",
+                    "params": {"ability": "wis", "amount": "1d4"}}],
+                    origin="rule:feat-exorcist-s-rebuttal", origin_name="Exorcist's Rebuttal")):
+                state["effects"].extend(o.effects or [])
+                state["rolls"].extend(r.as_dict() for r in (o.rolls or []))
+                state["tells"].append(f"{target.name} throws the compulsion back at "
+                                      f"{caster.name} (Exorcist's Rebuttal). {o.tell}".strip())
+        return saved
 
     # --- where a cast went (rules/areas.py does the geometry) ---------------------------
 
@@ -31101,10 +32766,15 @@ class Engine:
             intent, actor, mods,
             f"Caster level check against {target.name}'s spell resistance", sr,
             partial, state, "1d20", state_key="cast_state")
+        from . import spell_feats                       # Spell Chain (b5-spells)
+
+        roll = spell_feats.chained(self, actor, target, roll)
         state["rolls"].append(roll.as_dict())
         beat = roll.total >= sr
         self._judge(roll, beat)
         done[target.ref] = beat
+        if beat:
+            spell_feats.chain_mark(actor, target)
         held = "" if whose == "its own" else f", from {whose}"
         if pierced:
             held += ", 5 lower against a piercing spell"
@@ -31152,7 +32822,7 @@ class Engine:
         # miss_chance_a_blow_does`).
         hidden_by = ""
         if hit:
-            chance, why = self._concealment_of(actor, target)
+            chance, why = self._concealment_of(actor, target, ranged=ranged)
             if chance:
                 miss = self.dice.roll("1d100", label=f"miss chance ({why})",
                                       visibility="hidden")
@@ -31270,6 +32940,67 @@ class Engine:
         if kind == "direction" and value in ("up", "down"):
             return "overhead" if value == "up" else "below"
         return ""
+
+    def _linger(self, actor: Actor, spell, plan: dict, dice: str, dc: int, state: dict,
+                live: list[str]) -> tuple[list[dict], list[str]]:
+        """Lingering Spell (APG, d20pfsrd read 2026-11-27): "You may cause an instantaneous
+        spell that affects an area to persist until the beginning of your next turn. Those
+        already in the area suffer no additional harm, but other creatures or objects
+        entering the area are subject to its effects."
+
+        The area stays as a `Manifestation` over the cast's own squares for one round, with
+        an area `Ward` carrying the spell's dice, save and DC — the incendiary-cloud shape,
+        so the round's tick strikes whoever starts the next round in it and the one ticker
+        ends it. Batch 6 (b6-rules) found the plain area hazard would strike again those
+        the cast already caught; the ward's `spares` holds them, and each creature it
+        strikes joins it, so nobody is harmed twice.
+
+        shortcut: only a spell whose effect is hit point damage lingers (a lingering color
+        spray's conditions are not laid on entrants), an entrant is struck where its walk
+        ends (not passing through), and the book's concealment from a visible lingering
+        spell is not laid — upgrade when a ward carries a spell's whole effect list."""
+        area = state.get("area") or {}
+        squares = [tuple(c) for c in area.get("squares") or ()]
+        if not squares or plan.get("kind") != "damage" or not dice:
+            return [], [f"Nothing of {spell.name} lingers that the engine can run."]
+        made = self.scene.place(Manifestation(
+            what=f"lingering {spell.name}", terrain="none", squares=squares,
+            rounds_left=1, source=spell.name, owner=actor.ref))
+        caught = [r for r in (state.get("caught") or live) if r in self.scene.actors]
+        self.scene.wards.append(Ward(
+            owner="", trigger="each_round", recipient="area",
+            spec={"type": "damage", "dice": str(dice),
+                  "damage_type": str(plan.get("damage_type") or "untyped"),
+                  "lingers": True, "spares": list(dict.fromkeys(caught + [actor.ref]))},
+            caster=actor.ref, rounds_left=1, source=f"lingering {spell.name}",
+            save=str(plan.get("save") or ""), dc=int(dc or 0),
+            save_effect=str(plan.get("save_effect") or ""), manifest_id=made.id))
+        return ([{"kind": "manifest", **made.as_dict(), "lingers": spell.id}],
+                [f"{spell.name} lingers where it struck until {actor.name}'s next turn."])
+
+    def _linger_entered(self, ref) -> list["Outcome"]:
+        """A creature whose walk ends inside a lingering spell's area it has not been
+        struck by is struck now (Lingering Spell: "other creatures ... entering the area
+        are subject to its effects"), once — the ward's `spares` remembers it."""
+        who = self.scene.actors.get(str(ref or ""))
+        if who is None:
+            return []
+        out: list[Outcome] = []
+        for ward in list(self.scene.wards):
+            spec = ward.spec or {}
+            if not spec.get("lingers") or who.ref in (spec.get("spares") or ()):
+                continue
+            made = next((m for m in self.scene.manifests if m.id == ward.manifest_id), None)
+            if made is None or made not in self.scene.standing_on(who.ref):
+                continue
+            fx = self.scene._resolve_on(who, ward, spec, ward.save, ward.save_effect)
+            spec.setdefault("spares", []).append(who.ref)
+            hurt = sum(int(e.get("amount") or 0) for e in fx if e.get("kind") == "damage")
+            out.append(Outcome(
+                intent_id="", op="hazard", effects=fx,
+                tell=(f"{who.name} walks into the {ward.source} and takes {hurt} damage."
+                      if hurt else f"{who.name} walks into the {ward.source} unharmed.")))
+        return out
 
     def _cast_where(self, actor: Actor, spell, state: dict, targets: list[str],
                     no_victim: bool, aim_said: str) -> list[str]:
@@ -31473,6 +33204,8 @@ class Engine:
     # +1 lands now, timed and typed, and says so.
 
     _EXECUTES = ("manifest", "summon", "spell_operation", "concealment", "object_damage",
+                 # Feat loop b6-rules: a spell's light or magical darkness (`_cast_light`).
+                 "light", "darkness",
                  "choose_one", "bundle", "attitude", "spell_resistance",
                  # The spells that affect metal (leatherworking plan §18.5). `touch_attack`
                  # is rolled before the dice (`_touches`) and does nothing as a rider; it is
@@ -31714,7 +33447,7 @@ class Engine:
             spared: dict[str, str] = {}
             for ref in others:
                 who = self.scene.actors[ref]
-                why = spells_mod.spared_by(spell, who, ca.hit_dice_of(who))
+                why = spells_mod.spared_by(spell, who, ca.hit_dice_of(who), actor)
                 if why:
                     spared[ref] = why
             pool = spells_mod.HD_POOL.get(spell.id)
@@ -31887,6 +33620,8 @@ class Engine:
             return self._summon(spec, ctx)
         if kind == "spell_operation":
             return self._spell_operation(spec, ctx)
+        if kind in ("darkness", "light"):
+            return self._cast_light(spec, ctx)
         if kind == "concealment":
             return self._conceal(spec, ctx)
         if kind == "object_damage":
@@ -32549,8 +34284,9 @@ class Engine:
         Constitution bonus raises the hit point total (`Actor.hp_max` follows the score);
         a creature that has just arrived is at its full total."""
         specs = [(d, s) for d in self._feat_docs(caster) for s in d.get("summoned") or ()]
+        said = self._summons_granted(caster, made, ctx)
         if not specs:
-            return []
+            return said
         for m in made:
             actor = self.scene.actors.get(m["ref"])
             if actor is None:
@@ -32563,7 +34299,27 @@ class Engine:
             actor.hp = actor.hp_max
         names = " and ".join(sorted({d["name"] for d, _ in specs}))
         terms = ", ".join(effectspec.render(s) for _, s in specs)
-        return [f"{names}: {terms} on each, for as long as the spell lasts."]
+        return said + [f"{names}: {terms} on each, for as long as the spell lasts."]
+
+    def _summons_granted(self, caster, made: list[dict], ctx: dict) -> list[str]:
+        """A caster's `summons.grant.<tag>` tags laid on each creature called up, for the
+        spell's clock (feat loop b4-other): Ferocious Summons' "Creatures you summon gain
+        the ferocity universal monster ability" is `summons.grant.ferocity`, the tag the
+        hit-point ladder asks (`Actor.apply_hp_state`)."""
+        grants = sorted({str(t)[len("summons.grant."):] for t in caster.standing_tags()
+                         if str(t).startswith("summons.grant.")})
+        if not grants:
+            return []
+        for m in made:
+            actor = self.scene.actors.get(m["ref"])
+            if actor is None:
+                continue
+            actor.apply_effect(ActiveEffect(
+                name="summoned gifts", kind="buff", key="summons-granted",
+                source=f"{caster.name}'s summoning", origin="rule:summons-grant",
+                duration="rounds" if ctx.get("rounds") else "until-dismissed",
+                rounds_left=ctx.get("rounds"), tags=tuple(grants)))
+        return [f"Each creature called up has {', '.join(grants)}."]
 
     def _spell_operation(self, spec: dict, ctx: dict) -> tuple[list[dict], list[str]]:
         """Permanency, dispel magic, suppression — spells whose target is another spell.
@@ -32579,11 +34335,35 @@ class Engine:
         who = self._recipient(spec, ctx)
         named = str(spec.get("target") or "").strip()
         effects: list[dict] = []
+        if op == "dispel" and spec.get("dispel_cap") and who is not None:
+            # Feat loop b6-rules: the targeted dispel check (rules/dispel.py) — dispel
+            # magic's one roll against each spell's own caster level, highest first.
+            from . import dispel as dispel_mod
+
+            caster = self.scene.actors.get(str(ctx.get("caster") or ""))
+            if caster is not None:
+                sid = str(ctx.get("spell_id") or "")
+                school = str(getattr(spells_mod.get(sid), "school", "") or "").lower() \
+                    if sid else ""
+                got, said, rolls = dispel_mod.targeted(
+                    self, caster, who, int(ctx.get("caster_level") or 1), sid, school,
+                    str(ctx.get("origin") or ""))
+                ctx.setdefault("dispel_rolls", []).extend(rolls)
+                return got, said
 
         if spec.get("check_dc"):
             dc = effectspec.evaluate(spec["check_dc"], ctx.get("vars") or {})
-            roll = self.dice.d20([Modifier(int(ctx.get("caster_level", 1)),
-                                           "caster level")],
+            # The caster's own terms on a caster level check (feat loop b3: Mage of the
+            # Wild's "+2 on caster level checks" in its terrain), through the funnel the
+            # check against spell resistance already reads.
+            from .dice import stack
+
+            caster = self.scene.actors.get(str(ctx.get("caster") or ""))
+            extra = caster._buff_mods(
+"combat_mod", "caster_level",
+                                      {"against": (op,)}) if caster is not None else []
+            roll = self.dice.d20(stack([Modifier(int(ctx.get("caster_level", 1)),
+                                                 "caster level")] + extra),
                                  label=f"caster level check ({op})", visibility="hidden")
             effects.append({"kind": "caster_level_check", "op": op, "dc": dc,
                             "total": roll.total, "beat": roll.total >= dc})
@@ -32660,6 +34440,165 @@ class Engine:
                         owner.remove_effects(match=lambda e, h=holder: e is h)
                         break
         return {"what": what, "was": left, "now": getattr(holder, "rounds_left", None)}
+
+    def _bounce(self, intent: Intent, actor: Actor, spell, cl: int, level: int, dc: int,
+                live: list, state: dict) -> tuple[list[dict], list[str], list[dict]]:
+        """Bouncing Spell (APG; feat loop b6-rules): a single-target spell that "has no
+        effect on its intended target (whether due to spell resistance or a successful
+        saving throw)" may be redirected "as a swift action ... to target another eligible
+        creature within range. The redirected spell behaves in all ways as if its new
+        target were the original target" — but "Spells that affect a target in any way
+        (including a lesser effect from a successful saving throw) may not be redirected".
+        No effect: spell resistance held, or a made save against a spell whose save
+        negates. Owner call: the engine picks the new target, the nearest other creature on
+        the first target's side within the spell's range (the bar asks no second aim).
+        Recast through the item door (`partial["item_cast"]`): no slot again."""
+        if len(live) != 1 or live[0] == actor.ref:
+            return [], [], []
+        first = self.scene.actors.get(live[0])
+        if first is None:
+            return [], [], []
+        resisted = (state.get("sr") or {}).get(first.ref) is False
+        saved = any(v.get("saved") for k, v in (state.get("saved") or {}).items()
+                    if k.endswith(f":{first.ref}"))
+        negates = str(getattr(spell, "save_effect", "") or "").lower() == "negates"
+        if not (resisted or (saved and negates)):
+            return [], [], []
+        reach = spells_mod.range_feet(spell, cl)
+        side = next((s for s, refs in (self.scene.sides or {}).items()
+                     if first.ref in refs), None)
+        others = [a for s, refs in (self.scene.sides or {}).items() if s == side
+                  for a in (self.scene.actors.get(r) for r in refs)
+                  if a is not None and a.ref not in (first.ref, actor.ref) and not a.is_dead]
+        far = {a.ref: self._gap_ft(actor, a) for a in others}
+        others = [a for a in others if reach is None or far[a.ref] is None
+                  or far[a.ref] <= reach]
+        if not others:
+            return [], [f"The bouncing {spell.name} finds nobody else in range to go to."], []
+        why = self._spend_swift(actor, False, "Bouncing Spell")             if self.scene.in_encounter else ""
+        if why:
+            return [], [f"Bouncing Spell: {why}"], []
+        to = min(others, key=lambda a: (far[a.ref] if far[a.ref] is not None else 0, a.ref))
+        again = Intent(op="cast", actor=actor.ref, target=to.ref,
+                       params={"spell": spell.id, "at": to.ref, "reaction": "bounced"},
+                       visibility="hidden", because="Bouncing Spell",
+                       origin=f"spell:{spell.id}", origin_name=spell.name)
+        res = self._op_cast(again, {"item_cast": {"cl": cl, "level": level, "dc": dc,
+                                                  "origin": f"spell:{spell.id}",
+                                                  "name": spell.name}})
+        return (list(res.effects or ()),
+                [f"The spell has no hold on {first.name} and bounces to {to.name} "
+                 f"(Bouncing Spell): {res.tell}"],
+                [r.as_dict() for r in res.rolls or ()])
+
+    def _cast_light(self, spec: dict, ctx: dict) -> tuple[list[dict], list[str]]:
+        """A spell's light or magical darkness, carried by whoever it was cast on (the
+        touched object's bearer; the caster when cast at nobody) for the spell's rounds —
+        the `light`/`darkness` payload `Scene.light_at` reads (feat loop b6-rules).
+
+        A `light` spec runs on a cast only for a spell with the light descriptor: the
+        part-21 fire spells' light (a flaming sphere's) belongs where the fire is, and stays
+        told. The light/darkness interplay (CRB: light "counters or dispels any darkness
+        spell of equal or lower spell level", darkness likewise): a spell of the one
+        descriptor laid where a lower-or-equal spell of the other reaches dispels it and is
+        spent doing so (owner call, b6-rules: the newer spell is the one used to dispel)."""
+        from . import dispel as dispel_mod
+        from . import effectspec as fx
+
+        kind = str(spec.get("type") or "")
+        descriptors = {str(d).lower() for d in ctx.get("descriptors") or ()}
+        if kind == "light" and "light" not in descriptors:
+            return [], [fx.render(spec) + "."]
+        who = self._recipient(spec, ctx)
+        if who is None:
+            return [], []
+        level = int((ctx.get("vars") or {}).get("spell_level") or 0)
+        other = "darkness" if kind == "light" else "light"
+        square = self.scene.positions.get(who.ref)
+        if square is not None:
+            for ref, holder in list(self.scene.actors.items()):
+                pos = self.scene.positions.get(ref)
+                for e in list(holder.effects):
+                    zone = (e.payload or {}).get(other)
+                    if not isinstance(zone, dict) or pos is None                             or not str(e.origin or "").startswith("spell:")                             or int(dispel_mod.cast_of(e).get("level") or 0) > level:
+                        continue
+                    reach = int(zone.get("raised_ft") or zone.get("radius_ft") or 0)
+                    if gridmod.distance(tuple(pos[:2]), tuple(square[:2])) > reach:
+                        continue
+                    holder.remove_effects(match=lambda x, h=e: x is h)
+                    return ([{"kind": "dispelled", "ref": ref, "spell": e.source,
+                              "by": ctx.get("source"), "origin": ctx.get("origin")}],
+                            [f"{ctx.get('source')} meets {e.source} and the two cancel: "
+                             f"{e.source} is dispelled and {ctx.get('source')} spent."])
+        rounds = ctx.get("rounds")
+        if kind == "light":
+            payload = {"light": {"radius_ft": int(spec.get("radius_ft") or 0),
+                                 "raised_ft": int(spec.get("raised_ft") or 0),
+                                 "bright": str(spec.get("bright") or "no")}}
+        else:
+            payload = {"darkness": {"radius_ft": int(spec.get("radius_ft") or 20),
+                                    "steps": int(spec.get("steps") or 1)}}
+        if kind == "darkness" and "shadow_grasp" in (ctx.get("metamagic") or ()):
+            grasped = self._shadow_grasp(who, int(payload["darkness"]["radius_ft"]), ctx)
+        else:
+            grasped = ([], [])
+        who.apply_effect(ActiveEffect(
+            name=str(ctx.get("source") or kind), kind="effect",
+            key="light.carried" if kind == "light" else "darkness.radiating",
+            source=str(ctx.get("source") or kind), origin=str(ctx.get("origin") or ""),
+            duration="rounds" if rounds else "until-dismissed", rounds_left=rounds,
+            tags=("light.carried",) if kind == "light" else ("darkness.radiating",),
+            payload=payload))
+        body = payload[kind]
+        said = (f"Light spreads from {who.name}: {'bright' if body.get('bright') == 'yes' else 'normal'}"
+                f" to {body['radius_ft']} ft" + (f", brighter to {body['raised_ft']} ft"
+                                                  if body.get("raised_ft") else "")
+                if kind == "light" else
+                f"Darkness spreads from {who.name} to {body['radius_ft']} ft, the light "
+                f"lowered {'two steps' if body['steps'] == 2 else 'a step'}")
+        return ([{"kind": kind, "ref": who.ref, "rounds": rounds, "origin": ctx.get("origin"),
+                  **body}] + grasped[0], [said + f"{_span(rounds)}."] + grasped[1])
+
+    def _shadow_grasp(self, centre, radius: int, ctx: dict) -> tuple[list[dict], list[str]]:
+        """Shadow Grasp (ISM): "creatures in the area are entangled. If the spell allows a
+        saving throw, a successful save negates the entangle effect. If the spell does not
+        normally allow a save, a creature can make a Reflex save (DC = the spell's DC if it
+        had a saving throw) ... You are never impeded by the effects of your spells modified
+        by this feat." Everyone but the caster within the darkness's radius saves (the
+        spell's own save, else Reflex) or is entangled for the spell's rounds.
+
+        shortcut: the entangle lasts the spell's rounds wherever the creature goes, and the
+        save is the engine's die for a player too; the book's "as long as it is in the area
+        and for 1 round after it leaves" and the new save on re-entering need the area to
+        be asked on every move — upgrade with a darkness `manifest` when manifests can carry
+        light."""
+        caster = self.scene.actors.get(str(ctx.get("caster") or ""))
+        here = self.scene.positions.get(centre.ref)
+        if caster is None or here is None:
+            return [], []
+        save = str(ctx.get("spell_save") or "") or "ref"
+        save = save if save in ("fort", "ref", "will") else "ref"
+        dc = int(ctx.get("dc") or 10)
+        effects, caught = [], []
+        for ref, who in self.scene.actors.items():
+            pos = self.scene.positions.get(ref)
+            if ref == caster.ref or pos is None or who.is_dead                     or gridmod.distance(tuple(here[:2]), tuple(pos[:2])) > radius:
+                continue
+            roll = self.dice.d20(who.save_modifiers(save, {"against": ("spell",),
+                                                         "attacker_actor": caster}),
+                                 label=f"{who.name}'s {SAVES[save]} save against the grasping "
+                                       f"dark", visibility="hidden")
+            if d20_succeeds(roll, dc):
+                continue
+            who.add_condition(metamagic.GRASP_CONDITION, rounds=ctx.get("rounds"),
+                              source=f"{ctx.get('source')} (Shadow Grasp)",
+                              origin=str(ctx.get("origin") or ""))
+            effects.append({"kind": "condition", "ref": ref,
+                            "condition": metamagic.GRASP_CONDITION,
+                            "rounds": ctx.get("rounds"), "origin": ctx.get("origin")})
+            caught.append(who.name)
+        return effects, ([f"Shadows grip {', '.join(caught)}: entangled (Shadow Grasp)."]
+                         if caught else [])
 
     def _conceal(self, spec: dict, ctx: dict) -> tuple[list[dict], list[str]]:
         """A miss chance, held as a buff so it expires on the clock everything else uses."""
@@ -32915,7 +34854,8 @@ class Engine:
             source = casting.conversion_source(actor, spell, meta)
         paying = (source or {}).get("pool") or casting.slot_pool(level)
         cost = max(1, int((source or {}).get("cost", 1) or 1))
-        if not casting.at_will(level) and casting.pool_left(actor, paying) < cost:
+        if not casting.at_will(level) and not (source or {}).get("echo") \
+                and casting.pool_left(actor, paying) < cost:
             raise IntentError(
                 f"cast: {actor.name} has no level {level} slots left"
                 + (f" (an opposition-school spell takes {cost})." if cost > 1 else "."),
@@ -32982,8 +34922,9 @@ class Engine:
             # every reader of `at_will` spends nothing for level 0 — refused until those
             # readers learn the slot; RAW allows it (CRB Metamagic Feats).
             why = "a cantrip cast with metamagic is not supported yet."
-        at = level + metamagic.levels(actor, meta)
+        at = level + metamagic.levels(actor, meta, spell)
         if not why and at > casting.highest_spell_level(actor):
+
             why = (f"it would take a level {at} slot, and {actor.name} casts up to level "
                    f"{casting.highest_spell_level(actor)}.")
         if not why and kind == "prepared" and casting.prepared_count(
@@ -33031,6 +34972,29 @@ class Engine:
 
     # --- feat loop b1 (2026-11-22): metamagic at the cast's readers --------------------
 
+    # Feat loop b7-scoped: the feats that make a body count one size larger for how
+    # combat manoeuvres and size-based special attacks treat it.
+    WALL_OF_FLESH = "size.wall-of-flesh"
+    POWERFUL_SHAPE = "size.powerful-shape"
+
+    def _maneuver_size(self, creature: Actor) -> str:
+        """The size a manoeuvre's size limit (and a grab's, a swallow's) reads for this
+        creature: its own, one category larger beside an ally who holds Wall of Flesh too
+        (APG: "When adjacent to an ally with this feat, you're considered one size category
+        larger for determining CMD and the way combat maneuvers and abilities affect
+        you"), or in wild shape with Powerful Shape ("any size-based special attacks you
+        use or that are used against you (such as grab, swallow whole, and trample)").
+        Before: the body's own size, so a foe two sizes up still tripped the wall."""
+        from .tables import SIZE_ORDER
+
+        size = creature.size if creature.size in SIZE_ORDER else "medium"
+        up = (creature.has_state(self.POWERFUL_SHAPE) and creature.has_state("form.animal")) \
+            or (creature.has_state(self.WALL_OF_FLESH) and any(
+                a.has_state(self.WALL_OF_FLESH) for a in self._adjacent_allies(creature)))
+        if up and size != SIZE_ORDER[-1]:
+            return SIZE_ORDER[SIZE_ORDER.index(size) + 1]
+        return size
+
     def _adjacent_allies(self, actor: Actor) -> list:
         """Everyone on `actor`'s side standing within 5 feet, awake: the teamwork feats'
         "whenever you are adjacent to an ally who also has this feat" (Shielded Caster,
@@ -33058,6 +35022,15 @@ class Engine:
             out.append("arcane_spell" if armour_mod.is_arcane(caster) else "divine_spell")
         if "negative" in casting.spell_context(spell).get("energy", ()):
             out.append("negative_energy")
+            out.append("ability_harm")       # feat loop b7-scoped: `effectspec.harm_words`
+        from . import feat_events
+
+        if feat_events.is_hag_or_witch(caster):          # Witchbreaker (feat loop b3)
+            out.append("hag_or_witch")
+        from . import spell_feats                        # Schooled Resolve (b5-spells)
+
+        out += spell_feats.save_words(effectspec.spell_against(spell), caster=caster)[
+            len(effectspec.spell_against(spell)):]
         return tuple(out)
 
     def _focused_dc(self, spell, dc: int, target: Actor, state: dict) -> int:
@@ -33479,6 +35452,14 @@ class Engine:
                         intent, f"Spring Attack's walk is {actor.name}'s speed in all, and "
                                 f"{left} ft of it is left after the blow; {tuple(square)} "
                                 f"is {cost} ft away.", code="too_far")
+            # Feat loop b5-core: no movement after the round's 5-foot step (rules/stepping.py).
+            if not intent.params.get("reaction"):
+                from . import stepping
+
+                stepped = stepping.after_step_refusal(self.scene, actor, from_square,
+                                                      tuple(square))
+                if stepped:
+                    return self._refuse(intent, stepped, code="stepped")
             bumped = self._unseen_in_the_way(actor, from_square, tuple(square))
             if bumped is not None:
                 square = bumped[1]
@@ -33514,7 +35495,31 @@ class Engine:
                         tell=f"{actor.name} tries to climb onto {climb[0]} and does not "
                              f"get up (Climb {climbed.total} against DC {climb[1]}).",
                         rolls=[climbed], because=intent.because)
+            # Feat loop b7-moves: a walk past a double move is the run (rules/feat_moves.py):
+            # the round spent, the Constitution check past its limit, the running state.
+            from . import feat_moves as _fm
+
+            run_rolls: list = []
+            ran = False
+            if from_square is not None and not any(intent.params.get(k) for k in (
+                    "reaction", "closing_on", "charging")) and \
+                    intent.params.get("spring_left") is None:
+                run_cost = self._move_cost(ref, from_square, tuple(square))
+                if _fm.is_run(self, actor, run_cost):
+                    why = _fm.run_refusal(self, actor, from_square, tuple(square),
+                                          {tuple(square)[:2]: run_cost})
+                    if why:
+                        return self._refuse(intent, f"{actor.name} cannot run there: {why}.",
+                                            code="too_far")
+                    stopped, run_rolls = _fm.run_starts(self, intent, actor)
+                    if stopped is not None:
+                        return stopped
+                    ran = True
+            # Feat loop b7-moves: Swap Places — the ally steps into the square left.
+            swapped = _fm.swap_partner(self, actor, tuple(square)) \
+                if from_square is not None else None
             self.scene.positions[ref] = tuple(square)
+            swap_fx = [_fm.swap(self, actor, swapped, from_square)] if swapped else []
             bodyskills.carry_rider(self.scene, ref)
             self.scene.settle_levels()
             # The zone is now measured rather than taken on trust. The GM may still have
@@ -33528,8 +35533,16 @@ class Engine:
                     and tuple(from_square) != tuple(square) \
                     and not intent.params.get("reaction"):
                 self.scene.move_spent[ref] = self.scene.round
+            # Feat loop b5-core: the round's walking, for the 5-foot step's rules.
+            walk = ""
+            if not intent.params.get("reaction"):
+                from . import stepping
+
+                walk = stepping.record(self, actor, from_square, tuple(square), cost or 0)
             effect = {"ref": ref, "kind": "position", "from": from_square,
                       "to": tuple(square), "feet": cost, "zone": zone}
+            if walk in ("step", "pack"):
+                effect["step"] = True     # the 5-foot step: no move action (b5-core)
             # The feet walked, never the zone: "Pip moves to near (15 ft)" was read live as
             # near somebody (2026-11-12), and "The second lizard moves to near, out in open
             # ground." went onto the page word for word (playtest 2026-11-20 #107). The zone
@@ -33537,6 +35550,9 @@ class Engine:
             # somebody else from the player is said in feet, below.
             went = (f"{actor.name} moves {cost} ft" if cost is not None else
                     f"{actor.name} moves")
+            if ran:                                   # feat loop b7-moves
+                went = f"{actor.name} runs {cost} ft"
+                effect["run"] = True
             tell = f"{went}."
             # Where in the place, when the square is a fixture's (`fixtures.where_said`).
             from . import fixtures
@@ -33608,6 +35624,9 @@ class Engine:
             apart_fx = apart_fx + list(more_fx)
             if apart_said:
                 tell = " ".join([tell, *apart_said])
+            if swap_fx:                            # feat loop b7-moves: Swap Places
+                tell += (f" {swapped.name} trades places with {actor.name} and takes the "
+                         f"space left (Swap Places).")
             if climbed is not None:
                 effect["climb"] = {"onto": climb[0], "dc": climb[1], "made": True}
                 # Said once: "moves 10 ft, up onto a cart (Climb 14 against DC 10)". Live,
@@ -33620,8 +35639,8 @@ class Engine:
                         f"{tell} {actor.name} climbs up onto {climb[0]}{rolled}.")
             return Outcome(
                 intent_id=intent.id, op="move",
-                effects=[effect, *apart_fx],
-                rolls=[climbed] if climbed is not None else [],
+                effects=[effect, *apart_fx, *swap_fx],
+                rolls=([climbed] if climbed is not None else []) + list(run_rolls),
                 tell=tell,
                 because=intent.because,
             )
@@ -33959,9 +35978,15 @@ class Engine:
             # still paid, so the square it stops in is not a wall to it.
             if gridmod.enters_occupied(size):
                 occupied -= set(gridmod.footprint(there, size))
+            # Feat loop b7-moves: Swap Places (rules/feat_moves.py `swap_partner`).
+            from . import feat_moves as _fm
+
+            if _fm.swap_partner(self, self.scene.actors[ref], end) is not None:
+                occupied -= set(gridmod.footprint(there, size))
             reach = self.scene.grid.reachable(
                 here, 10_000, size=size, occupied=occupied,
-                swims=self._swims(self.scene.actors[ref], there))
+                swims=self._swims(self.scene.actors[ref], there),
+                easy_ft=self._easy_ft(self.scene.actors[ref]))
             flat = reach.get(there)
             if flat is None:
                 return None
@@ -34400,7 +36425,11 @@ class Engine:
         feet = self._gap_ft(attacker, defender)
         return feet is None or int(feet) <= 30
 
-    def _unseen_attacker(self, defender, attacker) -> bool:
+    # Feat loop b7-small: Blind-Fight's "An invisible attacker gets no advantages related
+    # to hitting you in melee" (CRB), its document's tag.
+    BLIND_FIGHT_MELEE = "defense.unseen.melee"
+
+    def _unseen_attacker(self, defender, attacker, melee: bool = False) -> bool:
         """Whether `defender` is struck by somebody it cannot see, and so keeps no Dex.
 
         The invisible condition: it "ignores its opponent's Dexterity bonus to AC (if
@@ -34413,6 +36442,11 @@ class Engine:
         from . import awareness, classfeatures
 
         if attacker is None or defender is None or attacker is defender:
+            return False
+        # Blind-Fight: "you don't lose your Dexterity bonus to Armor Class" against an
+        # unseen melee attacker (CRB); "the invisible attacker's bonuses do still apply
+        # for ranged attacks". Owner call: the dark's unseen attacker counts as invisible.
+        if melee and defender.has_state(self.BLIND_FIGHT_MELEE):
             return False
         # Or blind in the dark: "In areas of darkness, creatures without darkvision are
         # effectively blinded" and a blinded creature "loses any Dexterity bonus to AC"
@@ -34444,21 +36478,30 @@ class Engine:
 
     # --- what a blow can see (alchemy lane C) --------------------------------------------
 
-    def _concealment_of(self, attacker, defender) -> tuple[int, str]:
+    def _concealment_of(self, attacker, defender,
+                        ranged: bool | None = None) -> tuple[int, str]:
         """The miss chance this attacker must beat against this defender: the defender's
         own (blur, invisibility), the light at the defender's square as the attacker sees
         it (`Scene.light_at`), and smoke or fog between them (`_fog_chance`). One reader,
         `Actor.concealment`, best source wins — the plan's "no second miss-chance path".
 
         And hidden by Stealth from this attacker: "treat you as if you had total
-        concealment" (CRB p.106) — the 50% a blow at a guessed square must also beat."""
+        concealment" (CRB p.106) — the 50% a blow at a guessed square must also beat.
+
+        `ranged`: whether the blow is a ranged one, for a miss chance only ranged attacks
+        meet (Wind Stance, feat loop b5-other); left out, such a miss chance is not met."""
         from . import awareness
 
         square = self.scene.positions.get(getattr(defender, "ref", ""))
         light = self.scene.light_at(square, viewer=attacker)
         got = defender.concealment(attacker, light=light,
                                    fog=self._fog_chance(attacker, defender),
-                                   light_ft=self._gap_ft(attacker, defender))
+                                   # Feat loop b6-rules: no darkvision reaches into
+                                   # deeper darkness's supernatural dark.
+                                   light_ft=10 ** 6 if self.scene.supernatural_dark(square)
+                                   else self._gap_ft(attacker, defender),
+                                   ctx=None if ranged is None
+                                   else {"weapon": {"ranged": bool(ranged)}})
         # Any hiding, not only a Stealth check's: a scheme's `state.hidden` too — a blow at
         # a guessed square where the hidden NPC stands met no miss chance until 2026-10-30.
         if got[0] < 50 and attacker is not None and defender.has_state(awareness.HIDDEN) \
@@ -35050,9 +37093,11 @@ class Engine:
                 self.scene, actor, defender, {"category": "ranged"})
         if feet and int(feet) > inc:
             n = (int(feet) - 1) // inc
-            mods = mods + [Modifier(-2 * n, f"range ({int(feet)} ft: {n} increment"
-                                            f"{'s' if n != 1 else ''} of {inc} ft past the "
-                                            f"first)")]
+            # The range rule's other copy: Far Shot and Distance Thrower reach a flask too.
+            pen = strike_feats.range_penalty(actor, n, True)
+            mods = mods + ([Modifier(pen, f"range ({int(feet)} ft: {n} increment"
+                                          f"{'s' if n != 1 else ''} of {inc} ft past the "
+                                          f"first)")] if pen else [])
         atk = self._roll_or_suspend_stage(intent, actor, mods, f"Throw {name}", ac,
                                           partial, state, "1d20")
         state["rolls"].append(atk.as_dict())
@@ -35061,7 +37106,7 @@ class Engine:
         hit = atk.natural != 1 and d20_succeeds(atk, ac)
         aimed_at = defender.name if defender is not None else "the spot"
         if hit and defender is not None:
-            chance, why = self._concealment_of(actor, defender)
+            chance, why = self._concealment_of(actor, defender, ranged=True)
             if chance:
                 miss = self.dice.roll("1d100", label=f"miss chance ({why})",
                                       visibility="hidden")
@@ -35220,7 +37265,11 @@ class Engine:
         tag = str(intent.params.get("tag") or "").strip().lower()
         known = {row["tag"] for row in effectspec.PERMISSIONS.values()} | {
             "buff.fast-healing", "state.wound.bleeding"}
-        if not (tag.startswith(self._GRANT_PREFIXES) or tag in known):
+        # Feat loop b4-crafting: a sanguine elixir's borrowed bloodline power
+        # (rules/sanguine.py), only from a stamped item — a model cannot lend itself one.
+        borrow = intent.params.get("borrowed") if tag.startswith("borrowed.bloodline.")             and str(intent.origin or "").startswith("item:") else None
+        if not (tag.startswith(self._GRANT_PREFIXES) or tag in known
+                or isinstance(borrow, dict)):
             return self._refuse(intent, f"{tag!r} is not a sense, a light or a permission "
                                         f"the engine grants.")
         per = intent.params.get("per_round") if isinstance(
@@ -35239,7 +37288,7 @@ class Engine:
             rounds_left=rounds, tags=(tag,),
             payload={"light": {"radius_ft": int(light.get("radius_ft") or 0),
                                "raised_ft": int(light.get("raised_ft") or 0)}}
-            if light else {}))
+            if light else {"borrowed": dict(borrow)} if isinstance(borrow, dict) else {}))
         span = ("" if not rounds else f" for {rounds // 600} hour(s)" if rounds >= 600
                 else f" for {rounds // 10} minute(s)" if rounds >= 10
                 else f" for {rounds} round(s)")
@@ -35494,7 +37543,13 @@ class Engine:
         # `state.hidden` alone — the rule written two ways (ponytail audit): a rogue
         # stabbing a blurred or fog-wrapped foe rolled both the 20% miss chance and her
         # sneak dice, and one who had found a hiding foe was still refused them.
-        concealed = bool(self._concealment_of(actor, defender)[0] > 0
+        chance = self._concealment_of(
+            actor, defender, ranged=(weapon or {}).get("category") == "ranged")[0]
+        # Shadow Strike (APG): "precision damage ... against targets with concealment (but
+        # not total concealment)" — its document's tag, asked of the vocabulary.
+        if 0 < chance < 50 and actor.has_state(precision_mod.THROUGH_CONCEALMENT):
+            chance = 0
+        concealed = bool(chance > 0
                          or position_mod.cover_of(self.scene, actor, defender) == "total")
         return precision_mod.applies(
             self.scene, actor, defender, weapon,
@@ -37389,6 +39444,19 @@ class Engine:
                        tell=" ".join(str(why).split()), because=intent.because,
                        code=code, for_a_person=for_a_person, fix=fix)
 
+    @staticmethod
+    def _cost_pool(actor: Actor, cost: dict) -> str:
+        """The pool a document's cost is paid from: its `first` pool while that holds the
+        whole amount, else its own. Feat loop b7-small, Extra Channel (CRB): a paladin
+        "can use lay on hands four additional times a day, but only to channel positive
+        energy" - a pool only the channel names, spent before her lay on hands."""
+        first = str(cost.get("first") or "")
+        if first:
+            held = actor.pool(first)
+            if held is not None and held.current >= int(cost.get("amount", 1) or 1):
+                return first
+        return str(cost["pool"])
+
     def _ability_refusal(self, actor: Actor, found: str, doc: dict) -> str:
         """Why this ability cannot be used right now, as a printable sentence — or "".
 
@@ -37397,14 +39465,24 @@ class Engine:
         something the player could not have known, so it is printed, not raised.
         """
         for q in doc.get("requires") or ():
-            if not actor.has_state(str(q)):
-                return (f"{found.title()} needs {q} to hold on {actor.name}, "
-                        f"and it does not.")
+            # A list is any one of them (feat loop b5-other: Osyluth Guile's "fighting
+            # defensively or using the total defense action").
+            if not any(actor.has_state(str(t)) for t in (q if isinstance(q, list) else [q])):
+                return (f"{found.title()} needs {' or '.join(map(str, q)) if isinstance(q, list) else q}"
+                        f" to hold on {actor.name}, and it does not.")
         for q in doc.get("requires_not") or ():
             if actor.has_state(str(q)):
                 return f"{found.title()} cannot be used while {q} holds on {actor.name}."
+        # An ally who must stand close holding a state (`requires_ally`, feat loop b3).
+        want = doc.get("requires_ally")
+        if want and not feat_events.ally_holds(self, actor, want):
+            what = (f"holding {want.get('state')}" if want.get("state") else
+                    "who is flanked and has the feat too")       # feat loop b5-spells
+            return (f"{found.title()} needs an ally within {want.get('within_ft', 5)} feet "
+                    f"of {actor.name} {what}, and there is none.")
         cost = doc.get("cost") or {}
         if cost.get("pool"):
+            cost = dict(cost, pool=self._cost_pool(actor, cost))     # feat loop b7-small
             pool = actor.pool(str(cost["pool"]))
             need = int(cost.get("amount", 1) or 1)
             if pool is None or pool.current < need:
@@ -37414,6 +39492,45 @@ class Engine:
             if not pool.ready:
                 return (f"The {cost['pool']} pool recharges in {pool.cooldown_left} "
                         f"round{'' if pool.cooldown_left == 1 else 's'}.")
+        # `before`: when in the turn it may be used — "attacks", before the user's first
+        # blow this round (Greater Channel Smite: "Before making any melee attacks on your
+        # turn"), or "actions", before anything else (Adept Champion: "at the start of
+        # your turn"). Read off the round's own ledgers (`Scene.swung`, `move_spent`,
+        # `standard_spent`); out of a fight there is no turn to be late in.
+        when = str(doc.get("before") or "")
+        if when and self.scene.in_encounter:
+            rnd = self.scene.round
+            late = self.scene.swung.get(actor.ref) == rnd or (
+                when == "actions" and rnd in (self.scene.move_spent.get(actor.ref),
+                                              self.scene.standard_spent.get(actor.ref)))
+            if late:
+                return (f"{found.title()} is used "
+                        + ("before any attack" if when == "attacks" else "at the start")
+                        + f" of {actor.name}'s turn, and this turn is under way.")
+        # "You must be able to speak and have a free hand" (Word of Healing): the hands
+        # by `classfeatures.free_hands`; the voice is the document's `requires_not`.
+        if doc.get("hands_free"):
+            from . import classfeatures
+
+            if classfeatures.free_hands(actor) < int(doc["hands_free"]):
+                return f"{found.title()} needs a free hand, and {actor.name} has none."
+        if doc.get("armour"):
+            # Feat loop b7-scoped: "If you are wearing medium or heavy armor" (Extend the
+            # Bulwark), the suit's weight class (`classfeatures.bearer_facts`).
+            from . import classfeatures
+
+            worn = classfeatures.bearer_facts(actor)["armour"]
+            if worn not in [str(w).lower() for w in doc["armour"]]:
+                return (f"{found.title()} needs {' or '.join(map(str, doc['armour']))} "
+                        f"armour on {actor.name}, who wears "
+                        f"{'none' if worn == 'none' else worn + ' armour'}.")
+        # A price paid when the blow lands (`charge.pays`): nothing to arm with an empty
+        # pool (Crusader's Fist, Radiant Charge).
+        pays = (doc.get("charge") or {}).get("pays") or {}
+        if pays.get("pool"):
+            pool = actor.pool(str(pays["pool"]))
+            if pool is None or pool.current < 1:
+                return f"{found.title()} spends {pays['pool']}, and {actor.name} has none left."
         return ""
 
     def _apply_ability_document(self, actor: Actor, found: str, key: str,
@@ -37515,6 +39632,7 @@ class Engine:
         spent = []
         cost = doc.get("cost") or {}
         if cost.get("pool"):
+            cost = dict(cost, pool=self._cost_pool(actor, cost))     # feat loop b7-small
             paid = actor.spend_pool(str(cost["pool"]), int(cost.get("amount", 1) or 1))
             spent.append({"ref": actor.ref, "kind": "resource", "pool": str(cost["pool"]),
                           "spent": paid.get("spent", 0), "left": paid.get("current", 0)})
@@ -37653,7 +39771,8 @@ class Engine:
                           "condition": key, "ability": name, "origin": origin}] + ended,
                 tell=" ".join([tell] + said), because=intent.because)
 
-        doc, wrong = ca.with_choice(actor, doc, choice)
+        # `resolved`: the choice laid on, a `cost.uses_of` worked out, a `runs` followed.
+        doc, wrong = ca.resolved(actor, doc, choice)
         if wrong:
             return self._refuse(intent, wrong, code="ability_choice")
         shown = name
@@ -37678,7 +39797,8 @@ class Engine:
         # the sentence is what the player reads.
         ca.ensure_pool(actor, doc)
         if doc.get("requires_said") and any(
-                not actor.has_state(str(q)) for q in doc.get("requires") or ()):
+                not any(actor.has_state(str(t)) for t in (q if isinstance(q, list) else [q]))
+                for q in doc.get("requires") or ()):
             return self._refuse(intent, f"Nothing takes hold. {name} works "
                                         f"{doc['requires_said']}.", code="ability_refused")
         refused = self._ability_refusal(actor, name, doc)
@@ -37729,6 +39849,10 @@ class Engine:
         if aimed is None:
             to = intent.params.get("to") or next(iter(intent.targets()), None)
             aimed = self.scene.actors.get(str(to)) if to else None
+        if any(doc.get(k) for k in ("aims_foe", "after_hit", "favored_sort", "understood")):
+            who, problem = self._scoped_use_reach(actor, doc, name, aimed, who)
+            if problem:
+                return self._refuse(intent, problem, code="ability_reach")
         if target is not None and doc.get("undead") and target.has_state("type.undead"):
             # Lay on hands turned on the undead: the same dice, as harm, on a touch.
             u = doc["undead"]
@@ -37741,6 +39865,13 @@ class Engine:
             gated = self._ability_gate(intent, actor, shown, foes)
             if gated is not None:
                 return gated
+
+        # 4b. The turn's action, spent (`_spend_ability_action`, feat loop b4).
+        late = self._spend_ability_action(intent, actor, ca.action_of(
+            doc, actor, on_self=([a.ref for a in who] == [actor.ref])), shown,
+            armed=bool(doc.get("charge")))
+        if late is not None:
+            return late
 
         # 5. The price, paid.
         records: list[dict] = []
@@ -37760,6 +39891,7 @@ class Engine:
         cost = doc.get("cost") or {}
         pool_start = None
         if cost.get("pool"):
+            cost = dict(cost, pool=self._cost_pool(actor, cost))     # feat loop b7-small
             pool = actor.pool(str(cost["pool"]))
             pool_start = pool.current if pool is not None else None
             paid = actor.spend_pool(str(cost["pool"]), int(cost.get("amount", 1) or 1))
@@ -37773,9 +39905,13 @@ class Engine:
                             "spent": paid.get("spent", 0), "left": paid.get("current", 0),
                             "origin": origin})
         if swap is not None:
-            ended, said = self._end_class_stance(actor, swap)
+            ended, said = self._end_class_stance(actor, swap, linger=False)
             records.extend(ended)
             tells.extend(said)
+        if key:
+            # "If you begin a new bardic performance during this time, the effects of the
+            # previous performance immediately cease" (Lingering Performance).
+            records.extend(self.scene.lingering_end(actor, key))
         for pool in banked[:drawn]:
             self.scene.pools.remove(pool)
             records.append({"ref": actor.ref, "kind": "blood_pool", "spent": 1,
@@ -37792,8 +39928,20 @@ class Engine:
             self_paid = self._pay_hp_cost(actor, doc, None, shown, origin, rolls,
                                           records, tells)
 
+        # Harmonic Sage's check, made as the performance begins and before its save.
+        if key and doc.get("bonus_from"):
+            doc = {**doc, "_harmonic": self._harmonic(actor, doc)}
+
         # 6. What it does to whoever it reached: a touch attack, one roll shared, a save
         # each, the heal or the harm, and the standing effect it lays on them.
+        # Feat loop b7-fixes: a sunder at the spells on them (Shatterspell, `dispel.sunder`).
+        if doc.get("spell_sunder") and target is not None:
+            from . import dispel
+
+            fx, said, rolled = dispel.sunder(self, actor, target, origin)
+            return Outcome(intent_id=intent.id, op="use_ability", effects=records + fx,
+                           rolls=rolls + rolled, tell=" ".join(tells + said),
+                           because=intent.because)
         if doc.get("evil_only") and target is not None and not _could_be_evil(target):
             tells.append(f"{target.name} is not evil, and the {name} is wasted.")
             return Outcome(intent_id=intent.id, op="use_ability", effects=records,
@@ -37801,7 +39949,9 @@ class Engine:
         if doc.get("evil_only") and target is not None and not printed_alignment(target):
             tells.append(f"Nothing records {target.name}'s alignment; the {name} holds.")
         hit_ok = True
-        if doc.get("attack") and target is not None:
+        # Feat loop b7-fixes: a power delivered on a blow that already landed (Sorcerous
+        # Strike, engine-written `delivered`) makes no touch attack of its own.
+        if doc.get("attack") and target is not None and not intent.params.get("delivered"):
             hit_ok, roll, said = self._class_touch_attack(intent, actor, target, doc, shown)
             rolls.append(roll)
             tells.append(said)
@@ -37828,6 +39978,15 @@ class Engine:
                 for m in extra_dmg:
                     total += m.value
                     tells.append(f"{m.source} adds {m.value:+d} ({total}).")
+                if spec.get("halve"):
+                    # Word of Healing: "The target heals half the amount they would have
+                    # healed if you had touched them".
+                    total //= 2
+                    tells.append(f"Half of it carries across the distance ({total}).")
+            riders = self._feat_addons(actor, doc)
+            unlifted = next((a["unlifted_dice"] for a in riders if a.get("unlifted_dice")), "")
+            mercy_lifts = _mercy_lifts(actor, doc.get("removes") or {}, ca) \
+                if unlifted and doc.get("removes") else []
             if hp_cost.get("roll") and total:
                 # Blood Transfer: "deal Blood DMG to self and heal a receiver for equal
                 # HP" — the one roll is both the price and the gift.
@@ -37835,6 +39994,19 @@ class Engine:
                                               records, tells)
             saving = doc.get("save") or {}
             dc = ca.amount(saving.get("dc"), actor) if saving else 0
+            if saving.get("check"):
+                # A DC set by the user's own check (`save.check`, feat loop b3): Invoke
+                # Primal Instinct's "make a Bluff check. All creatures within 30 feet that
+                # fail a Will save against your Bluff check DC" — rolled once, shared.
+                skill = str(saving["check"])
+                chk = self.dice.d20(actor.skill_modifiers(skill),
+                                    label=f"{shown}: {skill.title()} check",
+                                    visibility=intent.visibility or "player")
+                rolls.append(chk)
+                dc = chk.total
+                tells.append(f"{actor.name}'s {skill.title()} sets the DC at {dc}.")
+            dc += sum(int(m.get("amount", 0)) for m in (doc.get("_harmonic") or [[]])[0]
+                      if str(m.get("target", "")).endswith(".dc")) if saving else 0
             if saving and extra_dc:
                 dc += sum(m.value for m in extra_dc)
                 tells.append(", ".join(f"{m.source} {m.value:+d}" for m in extra_dc)
@@ -37845,14 +40017,35 @@ class Engine:
             if (doc.get("radius_ft") or area is not None) and len(who) > 1:
                 traits += ("area",)
             hd_rule = doc.get("hit_dice") or {}
-            hd_cap = ca.amount(hd_rule.get("max"), actor) if hd_rule else 0
+            hd_cap = ca.amount(hd_rule.get("max"), actor) if hd_rule.get("max") else 0
+            # Feat loop b5-maneuver: `roll.unarmed` — "your unarmed strike damage plus the
+            # electricity damage from your Elemental Fist" (Djinni Spin and its three
+            # kin): the user's unarmed strike rolled once beside the energy, as a fireball
+            # is, and landed as its own type so a resistance meets only its own part.
+            fist = maneuver_feats.fist_share(self, actor, shown, rolls, tells) \
+                if spec.get("unarmed") and total is not None else None
+            b5: dict = {"rolls": [], "effects": records, "tells": tells}   # Divert Harm
             for other in who:
                 share = total
                 each = doc
+                # "So long as their total Hit Dice do not exceed your cleric level" (Command
+                # Undead): those already held count, and one who would overrun the total is
+                # passed by, nearest first, before any save (`hit_dice.total`).
+                if hd_rule.get("total") and other is not actor:
+                    cap = ca.amount(hd_rule["total"], actor)
+                    held = sum(ca.hit_dice_of(a) for a in self.scene.actors.values()
+                               if a.has_state(f"controlled.by.{actor.ref}"))
+                    if held + ca.hit_dice_of(other) > cap:
+                        records.append({"kind": "unaffected", "ref": other.ref,
+                                        "hit_dice": ca.hit_dice_of(other), "max": cap,
+                                        "held": held, "origin": origin})
+                        tells.append(f"{other.name} would take {actor.name} past {cap} Hit "
+                                     f"Dice under command; {shown} passes them by.")
+                        continue
                 # "Creatures with more Hit Dice than your level are unaffected" — read off
                 # the printed stat block (`class_abilities.hit_dice_of`), since every
                 # imported monster's sheet level is 1.
-                if hd_rule and other is not actor and ca.hit_dice_of(other) > hd_cap:
+                if hd_cap and other is not actor and ca.hit_dice_of(other) > hd_cap:
                     hd = ca.hit_dice_of(other)
                     over = hd_rule.get("over")
                     records.append({"kind": "unaffected", "ref": other.ref,
@@ -37865,19 +40058,66 @@ class Engine:
                                  f"and {shown} takes a lesser hold.")
                     each = {**doc, **over}
                 failed = False
-                if saving and other is not actor:
+                # `contest`: a skill check against the creature's own (Bewildering Koan's
+                # Bluff against Sense Motive: "If the creature fails its check"). Lost by
+                # the user, the use reaches nobody.
+                contest = doc.get("contest") or {}
+                if contest and other is not actor:
+                    mine = self.dice.d20(actor.skill_modifiers(str(contest["skill"])),
+                                         label=f"{str(contest['skill']).title()}: {shown}",
+                                         visibility=intent.visibility or "player")
+                    theirs = self.dice.d20(
+                        other.skill_modifiers(str(contest["against"]), opposed=True),
+                        label=f"{other.name}'s {contest['against']}", visibility="hidden")
+                    rolls += [mine, theirs]
+                    won = mine.total > theirs.total
+                    records.append({"kind": "contest", "ref": other.ref,
+                                    "skill": contest["skill"], "against": contest["against"],
+                                    "won": won, "mine": mine.total, "theirs": theirs.total,
+                                    "origin": origin})
+                    tells.append(f"{actor.name}'s {contest['skill']} ({mine.total}) "
+                                 f"{'beats' if won else 'does not beat'} {other.name}'s "
+                                 f"{contest['against']} ({theirs.total}).")
+                    if not won:
+                        records += self._contest_lost_by(actor, other, contest, mine.total,
+                                                         theirs.total, origin, shown, tells)
+                        continue
+                dc_here = dc
+                if saving and other is not actor and doc.get("bonus_from"):
+                    # A DC term scoped to the creature saving (`_bonus_from`'s ctx).
+                    scoped = sum(m.value for m in self._bonus_from(
+                        actor, doc, {"target_actor": other})[1]) - sum(
+                        m.value for m in extra_dc)
+                    if scoped:
+                        dc_here = dc + scoped
+                        tells.append(f"Against {other.name} the DC is {dc_here}.")
+                # Feat loop b5-maneuver: Divert Harm against a Reflex-half area (a breath
+                # weapon): the foe wrestled in saves in this creature's place.
+                diverted = maneuver_feats.divert_harm(
+                    self, other, shown, str(saving.get("save") or ""),
+                    str(saving.get("success") or "negates"),
+                    doc.get("roll_as") or spec.get("as") or "heal", share or 0,
+                    str(doc.get("damage_type") or spec.get("type") or "untyped"),
+                    area is not None or bool(doc.get("radius_ft")), dc_here, b5) \
+                    if saving and other is not actor and share is not None else None
+                if diverted is not None:
+                    share, failed = diverted, diverted > 0
+                if saving and other is not actor and diverted is None:
                     sv = str(saving.get("save", "will"))
-                    sroll = self.dice.d20(other.save_modifiers(sv),
+                    # A shaped area is an area of effect (feat loop b5-spells: Covering
+                    # Shield's "Reflex saves against area of effect attacks").
+                    sroll = self.dice.d20(other.save_modifiers(
+                        sv, self._ability_save_ctx(actor, doc, area)),
                                           label=f"{SAVES.get(sv, sv)} save against {shown}",
                                           visibility=intent.visibility or "player")
                     rolls.append(sroll)
-                    made = d20_succeeds(sroll, dc)
-                    nat = natural_said(sroll, dc)
+                    made = d20_succeeds(sroll, dc_here)
+                    nat = natural_said(sroll, dc_here)
                     tells.append(f"{other.name} {'makes' if made else 'fails'} the "
                                  f"{SAVES.get(sv, sv)} save ({nat + ', ' if nat else ''}"
-                                 f"{sroll.total} against DC {dc}).")
+                                 f"{sroll.total} against DC {dc_here}).")
                     records.append({"kind": "save", "ref": other.ref, "save": sv,
-                                    "saved": bool(made), "dc": dc, "origin": origin})
+                                    "saved": bool(made), "dc": dc_here, "origin": origin})
                     failed = not made
                     if made and saving.get("success", "negates") == "negates":
                         continue
@@ -37928,6 +40168,16 @@ class Engine:
                         if held:
                             tells.append(held)
                     elif as_ == "heal":
+                        # Greater Mercy (UM): "When you use your lay on hands ability and
+                        # the target of that ability does not have any conditions your
+                        # mercies can remove, it instead heals an additional +1d6".
+                        if unlifted and not any(other.has_condition(c) for c in mercy_lifts):
+                            more = self.dice.roll(str(unlifted), label=f"{shown}: nothing to "
+                                                  f"lift", visibility="player")
+                            rolls.append(more)
+                            share += more.total
+                            tells.append(f"{other.name} carries nothing the mercies lift: "
+                                         f"{unlifted} more ({share}).")
                         # Never below 0: a body standing over its maximum (a scratch
                         # sheet did, live 2026-10-05) "recovered -1 hit points".
                         healed = max(0, other.heal(share))
@@ -37973,9 +40223,21 @@ class Engine:
                             + f"{hit['type']}"
                             + (" energy" if hit["type"] in ("positive", "negative") else "")
                             + (f" ({hit['note']})." if hit["note"] else "."))
+                        if fist and share:
+                            # Feat loop b5-maneuver: the unarmed strike's own share, halved
+                            # with the energy's and landed as its own type.
+                            part = fist[0] if share >= (total or 0) else fist[0] // 2
+                            more = self._apply_damage(other, part, fist[1], traits=traits)
+                            more["origin"] = origin
+                            records.append(more)
+                            tells.append(f"{other.name} takes {more['amount']} {more['type']}"
+                                         f" from the blow"
+                                         + (f" ({more['note']})." if more["note"] else "."))
                 if (each.get("effect") or {}).get("on") == "failed" and not failed:
                     continue
-                records.extend(self._class_effect_on(actor, other, each, origin, shown, tells))
+                records.extend(self._class_effect_on(actor, other, each, origin, shown, tells,
+                                                     aimed=aimed))
+            rolls.extend(_roll_from_dict(r) for r in b5["rolls"])
             # Whatever the document lifts, by tag query through the one door that ends
             # states (`Actor.clear_states`): Calming Touch's fatigue, fear and nausea.
             for other in landed:
@@ -37985,6 +40247,19 @@ class Engine:
                         records.append({"ref": other.ref, "kind": "condition_removed",
                                         "conditions": gone, "origin": origin})
                         tells.append(f"{other.name} is no longer {_and_list(gone)}.")
+                # `lifts_mine` (feat loop b7-scoped): what the user's own uses of that
+                # ability laid on them — Mantis Wisdom's "remove any Stunning Fist effect
+                # you have applied to a target", by its stamp and its giver (`payload.by`).
+                mine = str(doc.get("lifts_mine") or "")
+                if mine:
+                    gone = [str(e.key) for e in other.remove_effects(match=lambda e: (
+                        e.payload or {}).get("by") == actor.ref
+                        and str(e.origin or "").split("/", 1)[-1] == mine)]
+                    records.append({"ref": other.ref, "kind": "condition_removed",
+                                    "conditions": gone, "origin": origin})
+                    tells.append(f"{other.name} is no longer {_and_list(gone)}." if gone
+                                 else f"Nothing {actor.name} laid with {mine} holds "
+                                      f"{other.name}.")
             removes = doc.get("removes") or {}
             if removes:
                 lifts = _mercy_lifts(actor, removes, ca)
@@ -37995,11 +40270,19 @@ class Engine:
                             records.append({"ref": other.ref, "kind": "condition_removed",
                                             "condition": cond, "origin": origin})
                             tells.append(f"{other.name} is no longer {cond}.")
+            records.extend(self._eased(actor, doc, landed, origin, tells))
+            records.extend(self._addons_after(actor, doc, riders, landed, records, origin,
+                                              shown, tells))
         # A missed touch leaves the use spent and nothing else: the price was paid above.
 
-        # 7. What it lays on the user: a stance, a timed bonus, a mark, a charge.
-        if hit_ok or not doc.get("attack"):
-            mine = self._class_self_effect(actor, doc, origin, shown, key, target,
+        # 7. What it lays on the user: a stance, a timed bonus, a mark, a charge. A
+        # contest lost (`contest`) lays nothing.
+        if (hit_ok or not doc.get("attack")) and not (
+                doc.get("contest") and not any(a is not actor for a in landed)):
+            mine = self._class_self_effect(actor, doc, origin, shown, key,
+                                           # The foe a guard is aimed at (`aims_foe`) is
+                                           # the user's own mark (Archon Style's -2 AC).
+                                           aimed if doc.get("aims_foe") else target,
                                            pool_start, [a.ref for a in landed
                                                         if a is not actor])
             if mine:
@@ -38161,6 +40444,12 @@ class Engine:
             wrong = self._class_ability_wrong_target(doc, name, other)
             if wrong:
                 return [], wrong
+            # `marked_by`: only the creature the user's own effect with that tag is aimed
+            # at — Adept Champion's "against the target of your smite".
+            if doc.get("marked_by") and not self._marked(actor, str(doc["marked_by"]), other):
+                return [], (f"{name} works against the creature {actor.name}'s "
+                            f"{doc['marked_by'].split('.')[-1]} is aimed at, and "
+                            f"{other.name} is not it.")
             # A gaze (Blinding Flash, Dragon Empires Primer: "This feat functions as a gaze
             # attack ... does not work on creatures that are already blinded"): only on a
             # creature that can see the user (`awareness.sees`) and is not blind.
@@ -38171,12 +40460,16 @@ class Engine:
                 return [], (f"{name} works on a creature that can see {actor.name}, and "
                             f"{other.name} cannot. Nothing is spent.")
             feet = doc.get("range_ft") or doc.get("reach_ft") or doc.get("radius_ft")
+            if feet and doc.get("bonus_from"):
+                feet = int(int(feet) * self._reach_times(actor, doc))
             if not near(other, feet):
                 gap = self.scene.distance_between(actor.ref, other.ref)
                 return [], (f"{other.name} is {gap} ft away, and {name} reaches "
                             f"{feet} ft.")
             return [other], ""
         radius = doc.get("radius_ft")
+        if radius and doc.get("bonus_from"):
+            radius = int(int(radius) * self._reach_times(actor, doc))
         if affects in ("allies", "others"):
             pool = [a for a in here if not self._against(actor, a) and not a.is_down
                     and not (affects == "others" and a is actor)]
@@ -38266,7 +40559,341 @@ class Engine:
             said = doc.get("target_requires_said") or "a creature answering " + " or ".join(
                 str(q) for q in need)
             return f"{name} works only on {said}, and {other.name} is not. Nothing is spent."
+        bars = [str(q) for q in doc.get("target_requires_not") or ()
+                if other.has_state(str(q))]
+        if bars:
+            return (f"{name} does not work on {other.name} ({bars[0]}). Nothing is spent.")
         return ""
+
+    # Blood Vengeance (ARG; Orcs of Golarion): "Whenever one of your allies is reduced to
+    # negative hit points or killed, you may enter a state similar to but less powerful
+    # than a barbarian's rage as a free action on your next turn ... if another ally falls
+    # before this duration ends, the weaker rage lasts for an additional 4 rounds ... You
+    # may only use this feat if the fallen ally had at least as many Hit Dice as you
+    # (excluding conjured or summoned allies)." The fall is read at the one damage door
+    # (`_apply_damage`); what it leaves is an effect through the applicator, never a flag.
+    AVENGES: ClassVar[str] = "vengeance.ally-falls"
+    OWED: ClassVar[str] = "buff.vengeance-owed"
+    AVENGING: ClassVar[str] = "buff.stance.vengeance"
+
+    def _ally_fell(self, fallen: Actor) -> None:
+        from . import class_abilities as ca
+
+        if any(getattr(h, "creature", "") == fallen.ref
+               for h in list(self.scene.manifests)):
+            return                                  # a summoned ally does not count
+        for other in list(self.scene.actors.values()):
+            if other is fallen or other.is_down or self._against(other, fallen) \
+                    or not other.has_state(self.AVENGES) \
+                    or ca.hit_dice_of(fallen) < ca.hit_dice_of(other):
+                continue
+            held = [e for e in other.effects if any(
+                states.matches(t, self.AVENGING) for t in e.tags)]
+            if held:
+                for e in held:
+                    if e.rounds_left is not None:
+                        e.rounds_left += 4
+                    for p in e.periodic or ():
+                        if p.get("spend_pool"):
+                            other.gain_pool(str(p["spend_pool"]), 4)
+                continue
+            other.remove_effects(match=lambda x: any(
+                states.matches(t, self.OWED) for t in x.tags))
+            other.apply_effect(ActiveEffect(
+                name="Vengeance owed", kind="buff", key="vengeance-owed",
+                source=f"{fallen.name} falling", origin="rule:feat/blood-vengeance",
+                duration="rounds", rounds_left=2, tags=(self.OWED,)))
+
+    SUNDER_REGAINS: ClassVar[str] = "maneuver.sunder.regains"
+
+    def _sunder_regains(self, actor: Actor, broke: bool, effects: list) -> list[str]:
+        """Destroyer's Blessing (ARG): "When you are raging and you succeed at a sunder
+        combat maneuver, you regain 1 round of rage. If the sunder attempt causes the
+        object to gain the broken condition, you heal 1 hit point. You can only gain these
+        benefits once per round." The stance is the user's held one that drains a pool and
+        leaves an aftermath (its payload's `after` and `pool`), read off the effect; once a
+        round by a one-round marker on the one ticker."""
+        if not actor.has_state(self.SUNDER_REGAINS) \
+                or actor.has_state("spent.sunder-regains"):
+            return []
+        held = next((e for e in actor.effects if isinstance(e.payload, dict)
+                     and e.payload.get("after") and e.payload.get("pool")), None)
+        if held is None:
+            return []
+        pool = str(held.payload["pool"])
+        p = actor.pool(pool)
+        said = []
+        if p is not None and p.current < p.maximum:
+            now = actor.gain_pool(pool, 1)
+            effects.append({"kind": "resource", "ref": actor.ref, "pool": pool,
+                            "gained": 1, "left": now, "origin": "rule:feat/destroyers-blessing"})
+            said.append(f"{actor.name} draws a round of {pool} back from the wreckage.")
+        if broke:
+            got = max(0, actor.heal(1))
+            effects.append({"kind": "heal", "ref": actor.ref, "amount": got, "rolled": 1,
+                            "hp_after": actor.hp, "hp_max": actor.hp_max,
+                            "origin": "rule:feat/destroyers-blessing"})
+            said.append(f"{actor.name} recovers {got} hit point ({actor.hp}/{actor.hp_max}).")
+        actor.apply_effect(ActiveEffect(
+            name="Destroyer's Blessing", kind="buff", key="destroyers-blessing",
+            source="Destroyer's Blessing", origin="rule:feat/destroyers-blessing",
+            duration="rounds", rounds_left=1, tags=("spent.sunder-regains",)))
+        return said
+
+    HARMONIC_DC: ClassVar[int] = 15
+
+    def _harmonic(self, actor: Actor, doc: dict) -> tuple[list[dict], int, str]:
+        """Harmonic Sage (UC): "While inside an artificial structure, you can spend a free
+        action to make a DC 15 Knowledge (engineering) check when you begin your bardic
+        performance. Success ... Self-Harmonize: ... increase the DC of your bardic
+        performance effects +1. Reverberation: ... continue for 1 round after you cease
+        maintaining it." A free action nothing is lost by, so it is always tried; the
+        engine takes Self-Harmonize for a performance with a save and Reverberation for
+        one without (owner call). Indoors is `places.is_indoors`, a roof over the place.
+        Returns (modifiers for the stance, linger rounds, the sentence)."""
+        from . import places as places_mod
+
+        if not actor.has_state("performance.harmonic-sage"):
+            return [], 0, ""
+        at = str(getattr(actor, "at", "") or self.scene.at or "")
+        try:
+            inside = bool(at) and places_mod.is_indoors(at, places_mod.terrain_of(at))
+        except Exception:  # noqa: BLE001 - an unknown place is not a building
+            inside = False
+        if not inside:
+            return [], 0, ""
+        try:
+            mods = actor.skill_modifiers("knowledge (engineering)")
+        except Exception:  # noqa: BLE001 - untrained: no check to make
+            return [], 0, ""
+        roll = self.dice.d20(mods, label="Knowledge (engineering): Harmonic Sage",
+                             visibility="player")
+        if roll.total < self.HARMONIC_DC:
+            return [], 0, (f"the walls do not carry it (Knowledge (engineering) "
+                           f"{roll.total} against {self.HARMONIC_DC})")
+        prefix = str(doc.get("bonus_from") or "").strip()
+        if doc.get("save"):
+            return ([{"kind": "combat_mod", "target": f"{prefix}.dc", "amount": 1,
+                      "bonus_type": "untyped", "note": "Self-Harmonize"}], 0,
+                    f"Self-Harmonize, +1 DC (Knowledge (engineering) {roll.total})")
+        return [], 1, f"Reverberation (Knowledge (engineering) {roll.total})"
+
+    def _discordant_dice(self, actor: Actor, defender: Actor, weapon: dict) -> list[dict]:
+        """Discordant Voice (UC): "Whenever you are using bardic performance to create a
+        spell-like or supernatural effect, allies within 30 feet of you deal an extra 1d6
+        points of sonic damage with successful weapon attacks ... the extra damage is dealt
+        only if the projectile hits a target within 30 feet of you." Asked of the swing:
+        a performing ally of the attacker's holding the feat, within 30 ft (no board: all
+        here, the class abilities' rule). The bard's own blows are not an ally's."""
+        out = []
+        for bard in self.scene.actors.values():
+            if bard is actor or bard.is_down or self._against(actor, bard) \
+                    or not bard.has_state("performance.discordant-voice") \
+                    or not bard.has_state("buff.performance"):
+                continue
+            gap = self.scene.distance_between(bard.ref, actor.ref)
+            if gap is not None and gap > 30:
+                continue
+            if weapon.get("category") == "ranged" or weapon.get("ranged"):
+                far = self.scene.distance_between(bard.ref, defender.ref)
+                if far is not None and far > 30:
+                    continue
+            out.append({"dice": "1d6", "type": "sonic", "joins": False,
+                        "what": "discordant voice",
+                        "origin": "rule:feat/discordant-voice", "source": bard.name,
+                        "lethality": "lethal",
+                        "label": "Discordant voice (1d6 sonic)",
+                        "term": "discordant voice (1d6)"})
+            break
+        return out
+
+    def _ensemble_aid(self, actor: Actor, skill: str) -> list[Modifier]:
+        """Ensemble (UM): "allies within 20 feet who also have this feat can aid you with
+        your Perform checks ... as if they were aiding another as an immediate action ...
+        No more than four allies"; "If you possess one or more levels of the bard class,
+        you can choose any one ally within 20 feet to be part of the ensemble." Each
+        aider's own check against 10 (CRB p.86), hidden, in the category they are best at
+        ("Allies aiding you do not need to use the same category"); +2 each, untyped.
+        The bard's chosen ally is the nearest one without the feat (owner call)."""
+        if not str(skill).startswith("perform") or not actor.has_state("teamwork.ensemble"):
+            return []
+        from .tables import SKILLS
+
+        near = []
+        for other in self.scene.actors.values():
+            if other is actor or other.is_down or self._against(actor, other):
+                continue
+            if not self.scene.in_encounter and not (
+                    other.is_pc or other.has_state(states.TRAVELS_WITH_YOU)):
+                continue
+            gap = self.scene.distance_between(actor.ref, other.ref)
+            if gap is not None and gap > 20:
+                continue
+            near.append((gap or 0, other))
+        near.sort(key=lambda g: g[0])
+        aiders = [o for _g, o in near if o.has_state("teamwork.ensemble")]
+        if str(getattr(actor, "char_class", "") or "").lower() == "bard":
+            extra = next((o for _g, o in near if o not in aiders), None)
+            if extra is not None:
+                aiders.append(extra)
+        out: list[Modifier] = []
+        for other in aiders[:4]:
+            best = None
+            for k in SKILLS:
+                if not k.startswith("perform"):
+                    continue
+                try:
+                    total = sum(m.value for m in other.skill_modifiers(k))
+                except Exception:  # noqa: BLE001 - a category they cannot use
+                    continue
+                best = total if best is None else max(best, total)
+            if best is None:
+                continue
+            roll = self.dice.d20([Modifier(best, "Perform")],
+                                 label=f"{other.name} aids the performance",
+                                 visibility="hidden")
+            if roll.total >= AID_ANOTHER_DC:
+                out.append(Modifier(AID_ANOTHER_BONUS, f"aid from {other.name} (Ensemble)"))
+        return out
+
+    @staticmethod
+    def _marked(actor: Actor, tag: str, other: Actor) -> bool:
+        """Whether an effect of the user's carrying `tag` is aimed at `other` (its
+        modifiers' `vs`): the smite's mark."""
+        return any(other.ref == m.get("vs") for e in actor.effects
+                   if any(states.matches(t, tag) for t in e.tags) for m in e.modifiers)
+
+    @staticmethod
+    def _forgone(actor: Actor, spec: dict, target: Actor) -> list[dict]:
+        """Terms that give up one channel of a marked effect for half of it on another
+        (`self.forgoes`): Adept Champion (UC), "forgo the bonus on damage rolls and
+        instead gain half that bonus as a bonus on combat maneuver checks against the
+        target of your smite". Each forgone term is mirrored, negated, with its own
+        `when` and `first_hit` — so a smite's doubled first blow is forgone only while it
+        is still owed — and half the standing part lands on the gain."""
+        tag, given_up = str(spec.get("from") or ""), str(spec.get("target") or "damage")
+        gain = str(spec.get("gain") or "cmb")
+        out: list[dict] = []
+        standing = 0
+        for e in actor.effects:
+            if not any(states.matches(t, tag) for t in e.tags):
+                continue
+            for m in e.modifiers:
+                if m.get("vs") != target.ref or m.get("target") != given_up \
+                        or m.get("kind") != "combat_mod":
+                    continue
+                out.append({**m, "amount": -int(m.get("amount", 0)),
+                            "note": "forgone"})
+                if not m.get("first_hit") and not m.get("when"):
+                    standing += int(m.get("amount", 0))
+        if standing // 2:
+            out.append({"kind": "combat_mod", "target": gain, "amount": standing // 2,
+                        "bonus_type": "untyped", "vs": target.ref})
+        return out
+
+    def _feat_addons(self, actor: Actor, doc: dict) -> list[dict]:
+        """The addons a held feat opens on this document (`addons[].requires`, a tag a feat
+        document grants): Reward of Grace, Reward of Life and Greater Mercy on lay on hands
+        (feat loop b3-divine). A rage power's addon (`choice`/`pick`) is read by
+        `_class_self_effect`, as before."""
+        return [a for a in doc.get("addons") or ()
+                if a.get("requires") and actor.has_state(str(a["requires"]))]
+
+    def _addons_after(self, actor: Actor, doc: dict, riders: list[dict], landed: list,
+                      records: list[dict], origin: str, shown: str,
+                      tells: list[str]) -> list[dict]:
+        """What a feat's addon does once the use has landed: a timed bonus on the user
+        (`self`: Reward of Grace's "+1 sacred bonus on all attack rolls for 1 round"),
+        and hit points back to the user for healing another (`heals_user`: Reward of
+        Life's "you heal a number of hit points equal to your Charisma bonus. This ability
+        has no effect if you use lay on hands to harm undead")."""
+        from . import class_abilities as ca
+
+        out: list[dict] = []
+        healed_other = any(r.get("kind") == "heal" and r.get("ref") != actor.ref
+                           for r in records)
+        for a in riders:
+            mine = a.get("self") or {}
+            if mine.get("modifiers") and not self._addon_withheld(actor, a, shown, tells):
+                mods = ca.modifiers(mine["modifiers"], actor)
+                rounds = ca.amount(mine.get("rounds"), actor, 1) or 1
+                name = str(a.get("name") or shown)
+                actor.remove_effects(match=lambda x, n=name: x.origin == origin
+                                     and x.name == n)
+                actor.apply_effect(ActiveEffect(
+                    name=name, kind="buff", source=name, origin=origin,
+                    duration="rounds", rounds_left=rounds, modifiers=mods,
+                    # Feat loop b6-rules: an addon's own tags (Slow Time's `buff.haste`).
+                    tags=tuple(str(t) for t in mine.get("tags") or ())))
+                out.append({"ref": actor.ref, "kind": "buff", "ability": name,
+                            "modifiers": mods, "rounds": rounds, "origin": origin})
+                tells.append(f"{actor.name}: " + ", ".join(
+                    f"{m['amount']:+d} {m['target']}" for m in mods)
+                    + f" for {rounds} round{'s' if rounds != 1 else ''} ({name}).")
+            if a.get("heals_user") and healed_other \
+                    and (doc.get("roll_as") or (doc.get("roll") or {}).get("as")) == "heal":
+                n = max(0, ca.amount(a["heals_user"], actor))
+                got = max(0, actor.heal(n)) if n else 0
+                if n:
+                    out.append({"ref": actor.ref, "kind": "heal", "amount": got,
+                                "rolled": n, "hp_after": actor.hp, "hp_max": actor.hp_max,
+                                "origin": origin})
+                    tells.append(f"{actor.name} recovers {got} hit points "
+                                 f"({actor.hp}/{actor.hp_max}) ({a.get('name') or shown}).")
+        return out
+
+    def _contest_lost_by(self, actor: Actor, other: Actor, contest: dict, mine: int,
+                         theirs: int, origin: str, shown: str, tells: list[str]) -> list:
+        """A contest lost badly (`contest.lost_by`, feat loop b5-other): `{"margin": 5,
+        "rounds": ..., "modifiers": [...]}` lays those terms on the user, against the one
+        contested, for the rounds — Rhetorical Flourish's "If you fail by 5 or more, you
+        instead take a -2 penalty on your next Diplomacy check against that creature"."""
+        from . import class_abilities as ca
+
+        worse = contest.get("lost_by") or {}
+        if not worse or theirs - mine < int(worse.get("margin", 5) or 5):
+            return []
+        mods = ca.modifiers(worse.get("modifiers"), actor)
+        for m in mods:
+            m["vs"] = other.ref
+        rounds = ca.amount(worse.get("rounds"), actor, 1) or 1
+        actor.apply_effect(ActiveEffect(
+            name=f"{shown} (fumbled)", kind="buff", source=f"{shown} on {other.name}",
+            origin=origin, duration="rounds", rounds_left=rounds, modifiers=mods))
+        tells.append(f"{actor.name} fumbles it: " + ", ".join(
+            f"{m['amount']:+d} {m['target']}" for m in mods) + f" against {other.name}.")
+        return [{"ref": actor.ref, "kind": "buff", "ability": shown, "modifiers": mods,
+                 "rounds": rounds, "vs": other.ref, "origin": origin}]
+
+    def _addon_withheld(self, actor: Actor, a: dict, shown: str, tells: list[str]) -> bool:
+        """Whether a feat addon's timed bonus is withheld this use (feat loop b5-other):
+        `unless_origin`, an effect already on the user from that document (Slow Time's
+        haste "do not stack with the haste spell"), or `per_day`, its uses a day spent
+        (Slow Time's "Once per day"), a pool named for the addon on the night's refresh.
+        A use left is spent here."""
+        from . import resources
+
+        name = str(a.get("name") or shown)
+        held = str(a.get("unless_origin") or "")
+        if held and any(str(e.origin or "") == held for e in actor.effects):
+            tells.append(f"{actor.name} is already under {held.split(':', 1)[-1]}; "
+                         f"{name} adds nothing to it.")
+            return True
+        # Feat loop b6-rules: `unless_state`, a tag already held (Slow Time's haste asks
+        # `buff.haste`, which the haste spell's every term carries, `Spell.effect_tags`).
+        state = str(a.get("unless_state") or "")
+        if state and actor.has_state(state):
+            tells.append(f"{actor.name} is already hasted; {name} adds nothing to it.")
+            return True
+        per_day = int(a.get("per_day") or 0)
+        if per_day <= 0:
+            return False
+        pid = name.lower()
+        resources.define(actor, {"id": pid, "max": str(per_day), "refresh": "rest.night",
+                                 "source": name})
+        if not actor.spend_pool(pid, 1).get("ok"):
+            return True
+        return False
 
     def _class_ability_area(self, intent: Intent, actor: Actor, doc: dict, name: str):
         """Who a shaped area catches — a breath weapon's cone, a line, a burst laid away
@@ -38352,18 +40979,47 @@ class Engine:
             said += f" {_and_list(missed)} {'is' if len(missed) == 1 else 'are'} outside it."
         return said
 
-    def _bonus_from(self, actor: Actor, doc: dict) -> tuple[list[Modifier], list[Modifier]]:
+    def _bonus_from(self, actor: Actor, doc: dict, ctx: dict | None = None
+                    ) -> tuple[list[Modifier], list[Modifier]]:
         """(damage terms, DC terms) the user's own powers lend this use, read through the
-        funnel at `<bonus_from>.damage` and `<bonus_from>.dc` and stacked by type."""
+        funnel at `<bonus_from>.damage` and `<bonus_from>.dc` and stacked by type.
+
+        `ctx`: the creature the use reaches (`target_actor`), so a term scoped to it
+        holds — Leaf Singer's "+2 for creatures of the fey type" (feat loop b3-divine). With
+        none, scoped terms are dropped, as every unanswerable clause is."""
         from .dice import stack
 
         prefix = str(doc.get("bonus_from") or "").strip()
         if not prefix:
             return [], []
-        dmg = [m for m in stack(actor._buff_mods("combat_mod", f"{prefix}.damage"))
+        dmg = [m for m in stack(actor._buff_mods("combat_mod", f"{prefix}.damage", ctx))
                if m.value]
-        dc = [m for m in stack(actor._buff_mods("combat_mod", f"{prefix}.dc")) if m.value]
+        dc = [m for m in stack(actor._buff_mods("combat_mod", f"{prefix}.dc", ctx))
+              if m.value]
         return dmg, dc
+
+    def _where_ctx(self, actor: Actor) -> dict:
+        """A roll context for where the user stands: the moment's `Situation`
+        (underground, daylight) and the fight's size (`combatants`, War Singer's "any area
+        where a combat involving a dozen or more combatants is taking place")."""
+        from .sheet import Situation
+
+        n = sum(1 for refs in (self.scene.sides or {}).values() for r in refs
+                if r in self.scene.actors and not self.scene.actors[r].is_down) \
+            if self.scene.in_encounter else 0
+        return {"situation": Situation(actor, self.scene), "combatants": n}
+
+    def _reach_times(self, actor: Actor, doc: dict) -> float:
+        """How far a use's range or area is stretched (`<bonus_from>.range`, percent):
+        Leaf Singer's forest, Stone Singer's underground, War Singer's battlefield — "the
+        range or area of your chosen performance is doubled". The best term counts: two
+        doublings are not a quadrupling."""
+        prefix = str(doc.get("bonus_from") or "").strip()
+        if not prefix:
+            return 1.0
+        got = [m.value for m in actor._buff_mods("combat_mod", f"{prefix}.range",
+                                                 self._where_ctx(actor)) if m.value > 0]
+        return 1.0 + (max(got) / 100.0 if got else 0.0)
 
     def _ability_gate(self, intent: Intent, actor: Actor, shown: str,
                       foes: list[Actor]) -> Outcome | None:
@@ -38459,8 +41115,198 @@ class Engine:
                 f"{'touch AC' if touch else 'AC'} {ac}).")
         return made, roll, said
 
+    @staticmethod
+    def _ability_save_ctx(actor: Actor, doc: dict, area) -> dict:
+        """The roll context of a save against a class ability (feat loop b7-scoped): who
+        forced it (`attacker_actor`: Shieldwall Phalanx's "the spells and abilities of evil
+        creatures", Dragonheart's dragon) and what it is against — an area (Covering
+        Shield), what its failure lays and the energy it deals (`effectspec.harm_words`:
+        Dragon Style's paralysis and stuns, Storm-Lashed's "electrical effects",
+        Necromantic Affinity's negative energy and ability harm), and a spell-like ability
+        of a divine casting class (Divine Defiance). Before: a class ability's save said
+        "area" or nothing, so only a spell's save answered any of these."""
+        from . import armour as armour_mod, feat_events
+
+        spec = doc.get("effect") or {}
+        roll = doc.get("roll") or {}
+        energy = str(doc.get("damage_type") or roll.get("type") or "")
+        cond = str(spec.get("condition") or (doc.get("charge") or {}).get("condition") or "")
+        harms = any(str(m.get("type") or "") == "ability_mod" and (
+            (isinstance(m.get("amount"), (int, float)) and m["amount"] < 0)
+            or str(m.get("formula") or "").strip().startswith("-"))
+            for m in spec.get("modifiers") or ()) or bool(doc.get("charge_ability"))
+        words = (("area",) if area is not None else ()) + effectspec.harm_words(
+            cond, energy, harms)
+        if str(doc.get("ability_type") or "") == "sp" and casting.is_caster(actor) \
+                and not armour_mod.is_arcane(actor):
+            words += ("divine_sla",)
+        if feat_events.is_hag_or_witch(actor):
+            words += ("hag_or_witch",)
+        return {"attacker_actor": actor, **({"against": words} if words else {})}
+
+    def _scoped_use_reach(self, actor: Actor, doc: dict, name: str, aimed: Actor | None,
+                          who: list[Actor]) -> tuple[list[Actor], str]:
+        """(who it reaches, why not) for the feat loop b7-scoped fields:
+
+        - `aims_foe: <feet>`: one foe named (`to`) within that distance — Archon Style's
+          "a single opponent that you are currently adjacent to" — and never one of the
+          allies it guards;
+        - `after_hit: "melee"`: the foe named is the one the user's last attack action
+          this round hit, with that kind of attack (`Scene.last_hit`) — Broken Wing
+          Gambit's "Whenever you make a melee attack and hit your opponent";
+        - `favored_sort`: only creatures of the favoured enemy sort the one named belongs
+          to — Caustic Slur's "a Bluff check against one sort of favored enemy. Any
+          creature of that type within 60 feet"."""
+        if aimed is None and any(doc.get(k) for k in ("aims_foe", "after_hit",
+                                                       "favored_sort")):
+            return who, (f"{name} is aimed at one foe: name them "
+                         f"(use_ability ability={name!r} to=<ref>).")
+        if (doc.get("aims_foe") or doc.get("after_hit")) and not self._against(actor, aimed):
+            return who, f"{name} is aimed at a foe, and {aimed.name} is not one."
+        feet = doc.get("aims_foe")
+        if feet:
+            gap = self.scene.distance_between(actor.ref, aimed.ref)
+            if gap is not None and gap > int(feet):
+                return who, (f"{aimed.name} is {gap} ft away, and {name} guards against "
+                             f"a foe within {feet} ft.")
+            who = [a for a in who if a is not aimed]
+        want = doc.get("after_hit")
+        if want:
+            hit = self.scene.last_hit.get(actor.ref) or []
+            if not (len(hit) >= 4 and hit[0] == self.scene.round and hit[1] == aimed.ref
+                    and (want == "any" or hit[3] == want)):
+                return who, (f"{name} answers a {want} hit {actor.name} has just landed on "
+                             f"{aimed.name}, and {actor.name}'s last attack this round did "
+                             f"not hit them.")
+        if doc.get("favored_sort"):
+            sort = self._favored_sort(actor, aimed)
+            if not sort:
+                return who, (f"{name} is made against one of {actor.name}'s favoured "
+                             f"enemies, and {aimed.name} is none of them.")
+            who = [a for a in who if a is aimed or self._favored_sort(actor, a) == sort]
+        if doc.get("understood"):
+            # "This ability does not work on creatures that cannot understand you" (Caustic
+            # Slur): words lost on a wordless beast (`animals.understands`).
+            from . import animals
+
+            who = [a for a in who if a is actor or animals.understands(a, actor)]
+        return who, ""
+
+    @staticmethod
+    def _favored_sort(actor: Actor, other: Actor) -> str:
+        """The user's favoured enemy pick `other` answers (`classfeatures.holds` with
+        `$pick`, favoured enemy's own reader), or ""."""
+        from . import classfeatures as cf
+
+        for leaf, fdoc in cf.held(actor):
+            if str(fdoc.get("choice") or "") != "favored enemy":
+                continue
+            for pick, _bonus in cf._picks(actor, leaf, fdoc):
+                if cf.holds({"target": "$pick"}, actor, {"target_actor": other}, pick):
+                    return str(pick)
+        return ""
+
+    def _note_last_hit(self, actor: Actor, defender: Actor, weapon_key: str, weapon: dict,
+                       hit: bool) -> None:
+        """`Scene.last_hit`: the round's last attack action that hit, or nothing when the
+        last one missed — the follow-up answers the blow just landed, not an older one."""
+        if hit:
+            self.scene.last_hit[actor.ref] = [
+                int(self.scene.round or 0), defender.ref, str(weapon_key or ""),
+                "ranged" if weapon.get("category") == "ranged" else "melee"]
+        else:
+            self.scene.last_hit.pop(actor.ref, None)
+
+    def _gambit_provokes(self, raw: dict) -> list[dict]:
+        """Broken Wing Gambit (UC): "If that opponent attacks you with this bonus, it
+        provokes attacks of opportunity from your allies who have this feat." The attacker
+        holds an effect whose `provokes_from` names the one it is scoped against; each of
+        that creature's allies holding the tag who threatens the attacker swings, off its
+        own allowance (`_swings_at`). No board, no threatened square, no swing."""
+        params = raw.get("params") or {}
+        if params.get("reaction") or not self.scene.has_grid:
+            return []
+        from .position import _same_side
+
+        attacker = self.scene.actors.get(str(raw.get("actor") or ""))
+        target = raw.get("target")
+        target = (target[0] if target else None) if isinstance(target, list) else target
+        if attacker is None or not target or attacker.ref not in self.scene.positions:
+            return []
+        wants = [p for p in ((e.payload or {}).get("provokes_from") for e in attacker.effects)
+                 if isinstance(p, dict) and p.get("vs") == target]
+        if not wants:
+            return []
+        body = attacker.size or "medium"
+        squares = gridmod.footprint(tuple(self.scene.positions[attacker.ref][:2]), body)
+        fired = []
+        for ref, ally in self.scene.actors.items():
+            if ref in (attacker.ref, target) or ally.is_down \
+                    or not any(ally.has_state(p["tag"]) for p in wants) \
+                    or not _same_side(self.scene, ref, target) \
+                    or not reactions.reactions_for(ally) \
+                    or not any(reactions.threatens(self.scene, ref, q, body) for q in squares):
+                continue
+            fired.append((ref, reactions.attack_of_opportunity(ally)))
+        return self._swings_at(attacker.ref, fired, why="gambit")
+
+    # Feat loop b7-scoped: an effect on another creature scoped to its attacks on ONE
+    # creature — Broken Wing Gambit's "+2 bonus on attack and damage rolls against you
+    # until the end of your next turn or until your opponent attacks you", Archon Style's
+    # "+2 dodge bonus to AC against that opponent's next melee attack", Caustic Slur's
+    # foe "treated as if it were using Power Attack" when it attacks you. The `vs` scope
+    # (`sheet._effect_scope_holds`) was already asked by every attack, damage and AC
+    # line; what was missing is laying it on somebody other than the user and spending
+    # it on the one attack it answers (`strike_feats.spend_scoped`).
+    SPENT_BY = "spent_by"
+
+    def _scoped_on(self, actor: Actor, other: Actor, spec: dict, aimed: Actor | None):
+        """(modifiers or None, payload, tags) for `effect`'s scoped fields:
+
+        - `vs` "$user" / "$aimed" on a modifier: the user's ref, or the foe aimed at;
+        - `numbers: "holder"`: formulas read off the creature it lands on (Caustic
+          Slur's Power Attack is the angered foe's own, by its base attack bonus);
+        - `holder_feat: {<feat id>: [modifiers]}`: more terms when it holds that feat
+          ("If the creature already has the power attack feat, the attack penalty
+          increases by 1 and the damage bonus increases by 2");
+        - `spent_by: "melee" | "attack"`: gone after the holder's next such attack with
+          the `vs` creature, either way round (`strike_feats.spend_scoped`);
+        - `provokes_from: <tag>`: that attack provokes from the `vs` creature's allies
+          holding the tag (`Engine._gambit_provokes`);
+        - `ends_with_fight`: ended by `Scene.end_encounter` ("These modifiers end when
+          combat ends")."""
+        from . import class_abilities as ca, feats as feats_mod, strike_feats
+
+        fields = ("numbers", "holder_feat", "spent_by", "provokes_from", "ends_with_fight")
+        has_vs = any(isinstance(m, dict) and m.get("vs") for m in spec.get("modifiers") or ())
+        if not has_vs and not any(spec.get(k) for k in fields):
+            return None, {}, ()
+        reader = other if spec.get("numbers") == "holder" else actor
+        mods = ca.modifiers(spec.get("modifiers"), reader)
+        held = feats_mod._held(other)
+        for fid, extra in (spec.get("holder_feat") or {}).items():
+            if str(fid) in held:
+                mods += ca.modifiers(extra, reader)
+        refs = {"$user": actor.ref, "$aimed": aimed.ref if aimed is not None else ""}
+        out = []
+        for m in mods:
+            if m.get("vs") in refs:
+                if not refs[m["vs"]]:
+                    continue                     # aimed at nobody: the term has no foe
+                m["vs"] = refs[m["vs"]]
+            out.append(m)
+        payload: dict = {}
+        vs = next((m["vs"] for m in out if m.get("vs")), "")
+        if spec.get("spent_by") and vs:
+            payload[self.SPENT_BY] = {"attack": str(spec["spent_by"]), "vs": vs}
+        if spec.get("provokes_from") and vs:
+            payload["provokes_from"] = {"tag": str(spec["provokes_from"]), "vs": vs}
+        tags = (strike_feats.ENDS_WITH_FIGHT,) if spec.get("ends_with_fight") else ()
+        return out, payload, tags
+
     def _class_effect_on(self, actor: Actor, other: Actor, doc: dict, origin: str,
-                         shown: str, tells: list[str]) -> list[dict]:
+                         shown: str, tells: list[str], aimed: Actor | None = None
+                         ) -> list[dict]:
         """The standing effect a document lays on someone it reached (`effect`), through
         the one applicator. Linked to the user's stance when there is one: the stance's
         payload lists who holds a piece of it, and its end takes every piece back."""
@@ -38472,7 +41318,15 @@ class Engine:
         out: list[dict] = []
         source = f"{shown} ({actor.name})"
         rounds = ca.amount(spec.get("rounds"), actor) if spec.get("rounds") else None
+        if spec.get("rounds_dice"):
+            # Feat loop b5-maneuver: "deafened for 1d4 rounds" (Djinni Spin), rolled for
+            # each creature it lands on.
+            rounds = max(1, self.dice.roll(str(spec["rounds_dice"]), label=f"{shown}: "
+                                           f"rounds", visibility="hidden").total)
         mods = ca.modifiers(spec.get("modifiers"), actor)
+        scoped, payload, more_tags = self._scoped_on(actor, other, spec, aimed)
+        if scoped is not None:
+            mods = scoped
         for m in spec.get("skill_modifiers") or ():
             n = ca.amount(m, actor)
             if n and doc.get("skill"):
@@ -38480,24 +41334,55 @@ class Engine:
                              "bonus_type": str(m.get("bonus_type") or "untyped")})
         if mods or spec.get("tags"):
             before = other.hp_max
+            if payload.get("spent_by"):
+                # One guard per giver and foe: a second use replaces the first, never
+                # stacks a dodge bonus the book gives once.
+                other.remove_effects(match=lambda e: e.origin == origin and (
+                    e.payload or {}).get("spent_by") == payload["spent_by"])
             other.apply_effect(ActiveEffect(
                 name=shown, kind="buff", source=source, origin=origin,
                 duration="rounds" if rounds else "until-dismissed", rounds_left=rounds,
-                tags=tuple(str(t) for t in spec.get("tags") or ()), modifiers=mods))
+                # `$user`: the user's ref (feat loop b6-partials, `attack.withheld.$user`).
+                tags=tuple(str(t).replace("$user", actor.ref)
+                           for t in spec.get("tags") or ()) + more_tags, modifiers=mods,
+                payload=payload))
             other._follow_con(before)
             out.append({"ref": other.ref, "kind": "buff", "ability": shown,
                         "modifiers": mods, "rounds": rounds, "origin": origin})
-            said = ", ".join(f"{m['amount']:+d} {m['target']}" for m in mods)
+            said = ", ".join(dict.fromkeys(
+                f"{m['amount']:+d} {m['target']}" + (
+                    f" against {self.scene.actors[m['vs']].name}"
+                    if m.get("vs") in self.scene.actors else "") for m in mods))
             tells.append(f"{other.name} gains {said or shown}"
                          + (f" for {rounds} round{'s' if rounds != 1 else ''}." if rounds
                             else "."))
+        if spec.get("commanded"):
+            out.extend(self._commanded(actor, other, shown, origin, tells))
         if spec.get("condition"):
             cond = str(spec["condition"])
-            other.add_condition(cond, rounds, source=source, origin=origin)
+            # "Intelligent undead receive a new saving throw each round to end the effect"
+            # (Turn Undead): the hold person shape (`ends_when.save_each_turn`, rolled by
+            # `Scene._held_saves`), at the use's own DC, for a creature with an Int score.
+            payload = None
+            if spec.get("resave") == "intelligent" and other.abilities.get("int") is not None \
+                    and doc.get("save"):
+                dc = ca.amount((doc.get("save") or {}).get("dc"), actor) + sum(
+                    m.value for m in self._bonus_from(actor, doc)[1])
+                payload = {"ends_when": {"save_each_turn": {
+                    "save": str(doc["save"].get("save", "will")), "dc": dc}}}
+            # Feat loop b5-maneuver: a hold a check ends (Marid Coldsnap's ice).
+            payload = payload or maneuver_feats.escape_payload(actor, spec)
+            other.add_condition(cond, rounds, source=source, origin=origin, payload=payload)
             out.append({"ref": other.ref, "kind": "condition", "condition": cond,
                         "rounds": rounds, "from": shown, "origin": origin})
             tells.append(_ward_tell(self.scene, {"kind": "condition", "ref": other.ref,
                                                  "condition": cond, "from": shown}))
+        if spec.get("burn"):
+            # Feat loop b5-maneuver: "catch on fire" (Efreeti Touch), the engine's one
+            # clinging fire (`maneuver_feats.set_alight`).
+            got, said = maneuver_feats.set_alight(self, actor, other, origin, shown, {})
+            out.extend(got)
+            tells.append(said)
         if spec.get("vulnerable"):
             # Elemental Blast: "vulnerable to your energy type until the end of your
             # next turn" — a timed defence through the one door all four go by.
@@ -38520,6 +41405,60 @@ class Engine:
             tells.append(f"{other.name} gains {amount} temporary hit points.")
         return out
 
+    _FEAR_LADDER: ClassVar[tuple] = (("shaken", ""), ("frightened", "shaken"),
+                                      ("panicked", "frightened"))
+
+    def _eased(self, actor: Actor, doc: dict, landed: list, origin: str,
+               tells: list[str]) -> list[dict]:
+        """A heal that steps fear down (`eases`, held by a feat's tag): Bestow Hope (Faiths
+        of Purity), "If a creature you heal is shaken, that condition ends. If the creature
+        is frightened, it becomes shaken instead. If the creature is panicked, it becomes
+        frightened instead." One step each, from what they held when the energy reached
+        them, keeping the old condition's clock and source."""
+        eases = doc.get("eases") or {}
+        need = str(eases.get("requires") or "")
+        if not eases or (need and not actor.has_state(need)) \
+                or (doc.get("roll_as") or (doc.get("roll") or {}).get("as")) != "heal":
+            return []
+        out: list[dict] = []
+        for other in landed:
+            held = {e.key: e for e in other.effects if e.kind == "condition"}
+            for was, now in self._FEAR_LADDER:
+                e = held.get(was)
+                if e is None:
+                    continue
+                other.remove_effects(match=lambda x, e=e: x is e)
+                if now:
+                    other.add_condition(now, e.rounds_left, source=e.source, origin=e.origin)
+                out.append({"ref": other.ref, "kind": "condition_eased", "from": was,
+                            "to": now, "origin": origin})
+                tells.append(f"{other.name} is no longer {was}"
+                             + (f", only {now}." if now else "."))
+        return out
+
+    def _commanded(self, actor: Actor, other: Actor, shown: str, origin: str,
+                   tells: list[str]) -> list[dict]:
+        """An undead put under command (Command Undead, CRB): an effect tagged
+        `controlled.by.<master>` through the one applicator — read for the Hit Dice already
+        held — and, in a fight, the creature moved to its master's side of `Scene.sides`,
+        so it fights for them."""
+        other.apply_effect(ActiveEffect(
+            name="Commanded", kind="buff", key="commanded", source=f"{shown} ({actor.name})",
+            origin=origin, duration="until-dismissed",
+            tags=(f"controlled.by.{actor.ref}",)))
+        out = [{"ref": other.ref, "kind": "commanded", "by": actor.ref, "origin": origin}]
+        sides = self.scene.sides or {}
+        mine = next((k for k, refs in sides.items() if actor.ref in refs), None)
+        if mine is not None:
+            for k, refs in sides.items():
+                if other.ref in refs and k != mine:
+                    refs.remove(other.ref)
+            if other.ref not in sides[mine]:
+                sides[mine].append(other.ref)
+            out.append({"ref": other.ref, "kind": "side", "side": mine, "origin": origin})
+        tells.append(f"{other.name} falls under {actor.name}'s command.")
+        return out
+
     def _class_self_effect(self, actor: Actor, doc: dict, origin: str, shown: str,
                            key: str, target: Actor | None, pool_start, linked: list[str]
                            ) -> dict | None:
@@ -38534,17 +41473,36 @@ class Engine:
         if not spec and not key and not charge:
             return None
         mods = ca.modifiers(spec.get("modifiers"), actor)
+        if spec.get("forgoes") and target is not None:
+            mods += self._forgone(actor, spec["forgoes"], target)
         weapons: list[dict] = []
         said: list[str] = []
         add_tags: list[str] = []
+        ends_over = None
         for add in doc.get("addons") or ():
-            if ca._norm(add.get("pick")) in ca.chosen(actor, add.get("choice", "")):
+            if add.get("requires"):
+                continue                       # a feat's addon: `_feat_addons`
+            if ca.addon_held(actor, add):
                 mods += ca.modifiers(add.get("modifiers"), actor)
+                # A feat's addon (feat loop b3): Raging Vitality's "the morale bonus to
+                # your Constitution increases by +2" raises the stance's own term rather
+                # than laying a second morale bonus the stacking rule would drop, and
+                # "your rage does not end if you become unconscious" narrows its end.
+                for up in add.get("raises") or ():
+                    for m in mods:
+                        if all(m.get(k) == up.get(k) for k in ("kind", "target",
+                                                               "bonus_type")):
+                            m["amount"] = int(m.get("amount") or 0) + int(up["amount"])
+                if add.get("ends_when") is not None:
+                    ends_over = add["ends_when"]
                 weapons += [_sized_weapon(w, actor.size) for w in add.get("natural_weapons") or ()]
                 # A rage power's sense while raging (low-light vision, night vision,
                 # scent): tags on the one stance effect, gone when it goes.
                 add_tags += [str(t) for t in add.get("tags") or ()]
                 said.append(str(add.get("pick")).title())
+        # A penalty a feat raised to nothing (Archon Justice's "You no longer take a
+        # penalty to AC for using Archon Style") is no term at all (feat loop b7-scoped).
+        mods = [m for m in mods if m.get("amount")]
         form = doc.get("form")
         if form:
             size = str(form.get("size") or "medium").lower()
@@ -38582,8 +41540,24 @@ class Engine:
             payload["natural_weapons"] = weapons
         if doc.get("after"):
             payload["after"] = dict(doc["after"])
+            payload["began_round"] = int(getattr(self.scene, "round", 0) or 0)
             payload["pool"] = str((doc.get("cost") or {}).get("pool") or "")
             payload["pool_start"] = pool_start
+        if key and doc.get("bonus_from"):
+            # Lingering Performance (APG): "The bonuses and penalties from your bardic
+            # performance continue for 2 rounds after you cease performing"; Harmonic
+            # Sage's Reverberation, 1 round. The longest, not the sum: both say the same
+            # performance goes on, not that two go on in turn. Harmonic Sage's
+            # Self-Harmonize +1 DC rides the stance itself, so it ends with it.
+            more, linger_more, sage = doc.get("_harmonic") or ([], 0, "")
+            mods += more
+            if sage:
+                payload["harmonic"] = sage
+            prefix = str(doc["bonus_from"]).strip()
+            linger = [m.value for m in actor._buff_mods("combat_mod", f"{prefix}.linger")
+                      if m.value > 0] + ([linger_more] if linger_more else [])
+            if linger:
+                payload["linger"] = max(linger)
         if linked and key:
             payload["linked"] = list(linked)
             payload["linked_source"] = f"{shown} ({actor.name})"
@@ -38604,9 +41578,10 @@ class Engine:
         # the effect: the end a tag brings (`ends_when`, swept by
         # `_ability_ends_settle`), the checks it refuses (`forbids`, read by `_op_check`),
         # and the traits its holder's blows carry (`strikes_as`, read by the attack op).
-        if spec.get("ends_when"):
-            payload["ends_when"] = {k: [str(q) for q in v]
-                                    for k, v in dict(spec["ends_when"]).items()}
+        if spec.get("ends_when") or ends_over:
+            payload["ends_when"] = {k: ([str(q) for q in v] if isinstance(v, list)
+                                        else dict(v)) for k, v in dict(
+                ends_over if ends_over is not None else spec["ends_when"]).items()}
             if target is not None:
                 payload["ends_when_ref"] = target.ref
         if spec.get("forbids"):
@@ -38649,10 +41624,11 @@ class Engine:
                             "modifiers": [dict(m) for m in mods], "rounds": rounds,
                             "origin": origin,
                             **({"vs": target.ref} if spec.get("vs_target") and target else {})})
-        bits = [f"{m['amount']:+d} {m['target']}"
-                + (f" against {target.name}" if m.get("vs") and target else "")
-                + (f" ({m['when']})" if m.get("when") else "")
-                for m in mods]
+        bits = list(dict.fromkeys(
+            f"{m['amount']:+d} {m['target'].replace('_', ' ')}"
+            + (f" against {target.name}" if m.get("vs") and target else "")
+            + (f" ({_when_said(m['when'])})" if m.get("when") else "")
+            for m in mods))
         line = ""
         if bits:
             line = f"{actor.name}: " + ", ".join(bits)
@@ -38665,6 +41641,8 @@ class Engine:
             line += " Natural attacks: " + ", ".join(str(w["name"]) for w in weapons) + "."
         if said:
             line += " With " + ", ".join(said) + "."
+        if payload.get("harmonic"):
+            line += f" Harmonic Sage: {payload['harmonic']}."
         if charge:
             c = payload["charge"]
             what = (" or ".join(c["weapons"][:1]) if c.get("weapons")
@@ -38672,6 +41650,17 @@ class Engine:
             swing = f"{what} blow" if what else "blow"
             if c.get("push_ft"):
                 line += f" The next {swing} this round, if it hits, drives the foe back."
+            elif c.get("dice"):
+                d = c["dice"]
+                line += (f" The next {swing} this round, if it hits"
+                         + (f" {c['target_said']}" if c.get("target_said") else "")
+                         + f": {d['count']}d{d['die']}"
+                         + (" per use spent," if d.get("per_spent") else "")
+                         + (f" {int(d['bonus']):+d}" if d.get("bonus") else "")
+                         + f" {d['type']}"
+                         + (f", {SAVES.get(c['save'], c['save'])} DC "
+                            f"{int(c['dc']) + int(c.get('dc_more') or 0)} for half"
+                            if c.get("save") else "") + ".")
             elif c.get("save"):
                 # Crushing Blow's failed save leaves a penalty, not a condition (b2).
                 worse = c["condition"] or ", ".join(
@@ -38715,14 +41704,22 @@ class Engine:
                 # now with the user's Wisdom; Jawbreaker's bleed), and Gorgon's Fist's
                 # "single unarmed melee attack" that no full attack carries.
                 **{k: charge[k] for k in ("target_requires", "target_requires_not",
-                                          "target_said", "no_damage", "single_attack")
+                                          "target_said", "no_damage", "single_attack",
+                                          # feat loop b4: Disorienting Blow, Perfect Strike
+                                          "adds_duration", "roll_twice",
+                                          # Feat loop b4-maneuver: Neckbreaker's.
+                                          "holding_target", "no_larger")
                    if charge.get(k)},
                 **({"push_ft": int(doc["charge_push_ft"])} if doc.get("charge_push_ft")
                    else {}),
+                **self._charge_dice_spec(actor, charge),
                 **({"on_fail": {"modifiers": ca.modifiers(
                     (charge["on_fail"] or {}).get("modifiers"), actor),
                     "rounds": (charge["on_fail"] or {}).get("rounds"),
-                    "bleed": (charge["on_fail"] or {}).get("bleed")}}
+                    "bleed": (charge["on_fail"] or {}).get("bleed"),
+                    # Feat loop b4-maneuver: Bonebreaker's and Neckbreaker's ability
+                    # damage, the score the player's choice names (`charge_ability`).
+                    **maneuver_feats.charge_ability_damage(doc, charge["on_fail"] or {})}}
                    if charge.get("on_fail") else {})}
 
     @staticmethod
@@ -38743,26 +41740,59 @@ class Engine:
             if not c:
                 continue
             if c.get("weapons") and key not in c["weapons"] \
-                    and not (ki_focus and "unarmed" in c["weapons"]):
+                    and not (ki_focus and "unarmed" in c["weapons"]) \
+                    and not strike_feats.monk_weapon_carries(actor, key, e):   # b4
                 continue
             if c.get("category") and category and c["category"] != category:
                 continue
             out.append(e)
         return out
 
-    def _charges_missed(self, actor: Actor, weapon_key: str, weapon: dict | None = None
+    def _b5_missed(self, intent: Intent, actor: Actor, defender: Actor, weapon_key: str,
+                   weapon: dict, natural: int, state: dict, total: int = 0) -> None:
+        """Feat loop b5-maneuver: what the one missed does about it (rules/maneuver_feats.py)
+        — Snoutgrip's grapple at a bite that missed, Body Shield's blow turned onto the
+        creature held in the way. Effects and tells into the attack's state."""
+        got = maneuver_feats.snoutgrip(self, intent, actor, defender, weapon_key, weapon)
+        state["effects"].extend(got["effects"])
+        state["tells"].extend(t for t in got["tells"] if t)
+        state["rolls"].extend(r.as_dict() for r in got["rolls"])
+        state["effects"].extend(maneuver_feats.shield_struck(
+            self, actor, defender, weapon_key, natural, state, total))
+
+    def _charges_missed(self, actor: Actor, weapon_key: str, weapon: dict | None = None,
+                        defender: Actor | None = None, state: dict | None = None
                         ) -> list[str]:
         """A swing that missed spends the charges it carried — "if the attack roll misses,
         the attempt is wasted" (Stunning Fist) and Destructive Smite's "single melee
         attack". Before this (lane 4's own not_yet) a monk's missed punch left the charge
         armed and a second unarmed hit that round still stunned. A charge `spent_on`
-        "hit" waits for the hit. Returns the sentences for the swing's tell."""
+        "hit" waits for the hit. Returns the sentences for the swing's tell.
+
+        Feat loop b5-maneuver: a charge's dice may still land on a miss (`dice.miss`, the
+        `<bonus_from>.miss` funnel target worked out when armed) — Efreeti Style's "if
+        your Elemental Fist melee attack misses while you are using it to deal fire
+        damage, you still deal 1d6 points of fire damage to your target". The record goes
+        in the attack's effects (`state`)."""
         said = []
         for e in self._charges_for(actor, weapon_key, weapon):
             if e.payload["charge"].get("spent_on", "swing") != "swing":
                 continue
             actor.remove_effects(match=lambda x, e=e: x is e)
             said.append(f"{e.name} is spent on the miss.")
+            d = e.payload["charge"].get("dice") or {}
+            if defender is not None and state is not None and int(d.get("miss") or 0) > 0 \
+                    and not defender.is_dead:
+                notation = f"{int(d['miss'])}d{int(d.get('die') or 6)}"
+                roll = self.dice.roll(notation, label=f"{e.name} (on the miss)",
+                                      visibility="player")
+                state["rolls"].append(roll.as_dict())
+                hit = self._apply_damage(defender, max(0, roll.total), str(d["type"]))
+                hit["origin"] = e.origin
+                state["effects"].append(hit)
+                said.append(f"The {d['type']} still reaches {defender.name}: {notation}, "
+                            f"{hit['amount']} {hit['type']}"
+                            + (f" ({hit['note']})." if hit.get("note") else "."))
         return said
 
     def _first_hits_spent(self, actor: Actor, defender: Actor) -> list[dict]:
@@ -38804,7 +41834,7 @@ class Engine:
 
     def _deliver_charges(self, actor: Actor, defender: Actor, weapon_key: str,
                          visibility: str = "player", weapon: dict | None = None,
-                         full: bool = False) -> list[dict]:
+                         full: bool = False, charging: bool = False) -> list[dict]:
         """Spend a charged blow on the hit that just landed — stunning fist's save.
 
         Read off the effect's payload, not a name: any document that arms the next hit
@@ -38815,8 +41845,13 @@ class Engine:
         out: list[dict] = self._first_hits_spent(actor, defender)
         for e in self._charges_for(actor, weapon_key, weapon):
             c = e.payload["charge"]
+            if c.get("on_charge") and not charging:
+                continue                  # Radiant Charge waits for a charge's blow
+            unfit = self._charge_unfit(c, defender, full) or maneuver_feats.charge_unfit(
+                self, actor, c, defender)                # feat loop b4-maneuver
+            if unfit and c.get("pays"):
+                continue                  # paid on the hit: nothing chosen, nothing spent
             actor.remove_effects(match=lambda x, e=e: x is e)
-            unfit = self._charge_unfit(c, defender, full)
             if unfit:
                 out.append({"effect": {"ref": defender.ref, "kind": "charge_spent",
                                        "what": e.name, "origin": e.origin},
@@ -38824,6 +41859,9 @@ class Engine:
                 continue
             if c.get("push_ft"):
                 out.extend(self._charge_push(actor, defender, e, int(c["push_ft"])))
+                continue
+            if c.get("dice"):
+                out.extend(self._charge_dice(actor, defender, e, c, visibility))
                 continue
             if not c.get("save"):
                 # A damage-only charge has done its work in the roll's funnel already.
@@ -38846,7 +41884,9 @@ class Engine:
                                        "what": e.name, "origin": e.origin},
                             "tell": f"{immune}, and {e.name} finds nothing to stun."})
                 continue
-            roll = self.dice.d20(defender.save_modifiers(c["save"]),
+            roll = self.dice.d20(defender.save_modifiers(
+                c["save"], ctx={**maneuver_feats.charge_save_ctx(c),   # feat loop b4
+                                "attacker_actor": actor}),       # feat loop b7-scoped
                                  label=f"{SAVES.get(c['save'], c['save'])} save against "
                                        f"{e.name}", visibility=visibility)
             made = d20_succeeds(roll, int(c["dc"]))
@@ -38868,8 +41908,20 @@ class Engine:
                 out.extend(self._charge_on_fail(defender, e, c["on_fail"], line))
                 if not c.get("condition"):
                     continue
-            defender.add_condition(str(c["condition"]), int(rounds) if rounds else None,
-                                   source=e.name, origin=e.origin)
+            # `adds_duration` (feat loop b4, Disorienting Blow): a running copy from the
+            # same document is lengthened, never replaced.
+            running = next((x for x in defender.effects if c.get("adds_duration")
+                            and x.origin == e.origin and x.key == c["condition"]
+                            and x.rounds_left is not None and rounds), None)
+            if running is not None:
+                running.rounds_left += int(rounds)
+                rounds = running.rounds_left
+            else:
+                # `by`: who laid it, so its giver's touch may lift it (Mantis Wisdom,
+                # feat loop b7-scoped: a document's `lifts_mine`).
+                defender.add_condition(str(c["condition"]), int(rounds) if rounds else None,
+                                       source=e.name, origin=e.origin,
+                                       payload={"by": actor.ref})
             out.append({"effect": {"ref": defender.ref, "kind": "condition",
                                    "condition": c["condition"], "rounds": rounds,
                                    "from": e.name, "origin": e.origin,
@@ -38879,6 +41931,126 @@ class Engine:
                             "condition": c["condition"], "from": e.name})
                         + (f" It lasts {rounds} round{'s' if rounds != 1 else ''}."
                            if rounds else "")})
+            # Dragon Ferocity (UC): "When you score a critical hit or a successful
+            # Stunning Fist attempt against an opponent while using this style, that
+            # opponent is also shaken for a number of rounds equal to 1d4 + your Strength
+            # bonus" — the critical half is the feat's own `on_hit` rider (feat loop
+            # b7-scoped); this is the Stunning Fist half — any armed blow whose failed save
+            # laid its condition (owner call: those are Stunning Fist and the feats built
+            # on its attempts; the engine names no class ability).
+            from . import morale
+
+            shaken = morale.SHAKEN_KEY
+            if actor.has_state(self.SHAKEN_ON_STUN) and actor.has_state("style.dragon-style") \
+                    and not defender.is_down \
+                    and not states.immune_to(defender, "fear", shaken):
+                n = self._rider_rounds(actor, {"rider": "Dragon Ferocity",
+                                               "rounds": "max(0, str_mod)",
+                                               "rounds_roll": "1d4"})
+                defender.add_condition(shaken, n, source=f"{actor.name}'s dragon ferocity",
+                                       origin="rule:feat-dragon-ferocity")
+                out.append({"effect": {"ref": defender.ref, "kind": "condition",
+                                       "condition": shaken, "rounds": n,
+                                       "origin": "rule:feat-dragon-ferocity"},
+                            "tell": f"{defender.name} is shaken for {n} round"
+                                    f"{'s' if n != 1 else ''} (Dragon Ferocity)."})
+        return out
+
+    SHAKEN_ON_STUN = "stun.shakes.dragon-ferocity"            # feat loop b7-scoped
+
+    def _charge_dice_spec(self, actor: Actor, charge: dict) -> dict:
+        """A charge that carries energy dice (`charge.dice`, feat loop b3-divine): Channel
+        Smite's "additional damage equal to the damage dealt by your channel energy",
+        Crusader's Fist's lay on hands dice, Radiant Charge's 1d6 per use. Worked out
+        when armed: the count, the die, a flat bonus, and what the user's own powers add
+        at `<bonus_from>.damage` and `.dc` (Improved Channel's +2 DC rides the smite as it
+        rides the burst). `pays`: the price is spent when the blow lands, not when it is
+        armed ("when you hit ... you can expend": Crusader's Fist, Radiant Charge), and
+        `amount: "all"` spends what is left, the dice `per_spent`."""
+        from . import class_abilities as ca
+
+        d = charge.get("dice") or {}
+        if not d:
+            return {}
+        dmg, dc = self._bonus_from(actor, {"bonus_from": charge.get("bonus_from")})
+        save = charge.get("save") or {}
+        out = {"dice": {"count": ca.amount(d.get("count", 1), actor, 1),
+                        "die": int(d.get("die", 6) or 6),
+                        "bonus": ca.amount(d.get("bonus"), actor, 0)
+                        + sum(m.value for m in dmg),
+                        "per_spent": bool(d.get("per_spent")),
+                        "type": str(d.get("type") or "untyped"),
+                        "ignores_dr": bool(d.get("ignores_dr"))},
+               "save_half": str(save.get("success") or "") == "half",
+               "dc_more": sum(m.value for m in dc)}
+        if charge.get("bonus_from"):
+            # Feat loop b5-maneuver: dice that land on a miss too (`_charges_missed`).
+            from .dice import stack
+
+            out["dice"]["miss"] = max(0, sum(m.value for m in stack(actor._buff_mods(
+                "combat_mod", f"{str(charge['bonus_from']).strip()}.miss"))))
+        if isinstance(charge.get("pays"), dict):
+            out["pays"] = {"pool": str(charge["pays"].get("pool") or ""),
+                           "amount": charge["pays"].get("amount", 1)}
+        if charge.get("on_charge"):
+            out["on_charge"] = True
+        return out
+
+    def _charge_dice(self, actor: Actor, defender: Actor, e: ActiveEffect, c: dict,
+                     visibility: str) -> list[dict]:
+        """Land a charge's energy dice on the creature just hit: rolled apart from the
+        weapon, so a critical never multiplies them (1e: extra dice are not; Greater
+        Channel Smite and Crusader's Fist say so), half on a made save when the charge
+        says, through the one damage door."""
+        d = c["dice"]
+        out: list[dict] = []
+        spent = 1
+        pays = c.get("pays") or {}
+        if pays.get("pool"):
+            pool = actor.pool(pays["pool"])
+            have = pool.current if pool is not None else 0
+            want = have if pays.get("amount") == "all" else int(pays.get("amount") or 1)
+            if have < max(1, want):
+                return [{"effect": {"ref": actor.ref, "kind": "charge_spent", "what": e.name,
+                                    "origin": e.origin},
+                         "tell": f"{actor.name} has no {pays['pool']} left to spend; "
+                                 f"{e.name} does nothing."}]
+            paid = actor.spend_pool(pays["pool"], want)
+            spent = int(paid.get("spent", want) or want)
+            out.append({"effect": {"ref": actor.ref, "kind": "resource", "pool": pays["pool"],
+                                   "spent": spent, "left": paid.get("current", 0),
+                                   "origin": e.origin},
+                        "tell": f"{actor.name} spends {spent} {pays['pool']}."})
+        count = max(0, int(d["count"]) * (spent if d.get("per_spent") else 1))
+        notation = f"{count}d{d['die']}" + (f"{int(d['bonus']):+d}" if d.get("bonus") else "")
+        roll = self.dice.roll(notation, label=e.name, visibility=visibility)
+        total = max(0, roll.total)
+        line = f"{e.name}: {notation} — {total}."
+        if c.get("save"):
+            dc = int(c.get("dc") or 0) + int(c.get("dc_more") or 0)
+            # Feat loop b7-scoped: who forced it, and the energy it deals (`harm_words`).
+            words = effectspec.harm_words("", str(d.get("type") or c.get("type") or ""))
+            sv = self.dice.d20(defender.save_modifiers(c["save"], {
+                "attacker_actor": actor, **({"against": words} if words else {})}),
+                               label=f"{SAVES.get(c['save'], c['save'])} save against "
+                                     f"{e.name}", visibility=visibility)
+            made = d20_succeeds(sv, dc)
+            nat = natural_said(sv, dc)
+            line += (f" {defender.name} {'makes' if made else 'fails'} the "
+                     f"{SAVES.get(c['save'], c['save'])} save ({nat + ', ' if nat else ''}"
+                     f"{sv.total} against DC {dc}).")
+            out.append({"effect": {"ref": defender.ref, "kind": "save", "save": c["save"],
+                                   "saved": bool(made), "dc": dc, "origin": e.origin,
+                                   "roll": sv.as_dict()}, "tell": ""})
+            if made and c.get("save_half"):
+                total //= 2
+        hit = self._apply_damage(defender, total, d["type"],
+                                 traits=("ignores_dr",) if d.get("ignores_dr") else ())
+        hit["origin"] = e.origin
+        kind = hit["type"] + (" energy" if hit["type"] in ("positive", "negative") else "")
+        line += f" {defender.name} takes {hit['amount']} {kind}" + (
+            f" ({hit['note']})." if hit.get("note") else ".")
+        out.append({"effect": hit, "tell": line})
         return out
 
     @staticmethod
@@ -38930,6 +42102,9 @@ class Engine:
         due to Crushing Blow" — one effect by the blow's origin, laid again rather than
         added to; Jawbreaker's "1d4 points of bleed damage". Through the one applicator."""
         out: list[dict] = []
+        if spec.get("ability_damage"):
+            out.extend(maneuver_feats.charge_ability_hit(self, defender, e,
+                                                         spec["ability_damage"], line))
         if spec.get("modifiers"):
             defender.remove_effects(match=lambda x: x.origin == e.origin
                                     and x.key == e.name.lower())
@@ -38964,14 +42139,18 @@ class Engine:
                                     f"{spec['bleed']} a round."})
         return out
 
-    def _end_class_stance(self, actor: Actor, eff: ActiveEffect) -> tuple[list[dict], list[str]]:
+    def _end_class_stance(self, actor: Actor, eff: ActiveEffect,
+                          linger: bool = True) -> tuple[list[dict], list[str]]:
         """End a stance a document put on: the effect, then what it left on others and
-        what it leaves behind (`Scene.stance_ended`)."""
+        what it leaves behind (`Scene.stance_ended`). `linger=False`: ended by a new
+        stance of the same key, which ends a lingering performance outright."""
         before = actor.hp_max
         actor.remove_effects(match=lambda e: e is eff)
         if eff.source:
             actor.clear_temp_hp(source=eff.source)
         actor._follow_con(before)
+        if not linger and isinstance(eff.payload, dict):
+            eff.payload.pop("linger", None)
         return self.scene.stance_ended(actor, eff)
 
     def _op_blood_pool(self, intent: Intent, partial: dict) -> Outcome:
@@ -40310,6 +43489,14 @@ class Engine:
         down: a sleeper knocked out by the cold is the moment the player must be told,
         not an hour count to finish rolling."""
         row = hazards.get(rule) or {}
+        # Feat loop b7-small: a band the bearer treats as one step milder (Rugged
+        # Northerner's "treat extreme cold ... as severe cold" and severe as cold, Desert
+        # Dweller's "one step less severe") is rolled as the row it steps down to.
+        milder = row.get("milder") or {}
+        if milder.get("tag") and target.has_state(str(milder["tag"])) \
+                and hazards.get(str(milder.get("to") or "")):
+            rule = str(milder["to"])
+            row = hazards.get(rule) or {}
         save = row.get("save") or {}
         rolls, effects = [], []
         if not save:
@@ -40327,13 +43514,44 @@ class Engine:
                                     f"{row.get('against') or rule}: endure elements.")
         # Desert Dweller (ISWG): "You are not impacted at all by very hot conditions" —
         # the one heat this row models (above 90° F); its document's tag.
-        if str(row.get("against") or rule) == "heat" \
-                and target.has_state(states.HEAT_UNHINDERED):
+        if rule == "heat" and target.has_state(states.HEAT_UNHINDERED):
             return rolls, effects, (f"{target.name} is at home in the heat and feels "
                                     f"none of it.")
-        failed = taken = 0
+        # Rugged Northerner (ISWG, feat loop b4-other): "not impacted at all by normal
+        # cold weather conditions" — so no frostbite and no fatigue from it either.
+        # The normal band only (feat loop b7-small): severe and extreme cold step down a
+        # band for the feat (`milder`) and are felt.
+        if rule == "cold" and target.has_state(states.COLD_UNHINDERED):
+            return rolls, effects, (f"{target.name} is at home in the cold and feels "
+                                    f"none of it.")
+        # Cold Celerity (People of the North): "When you are in conditions of severe cold
+        # (below 0° F), you gain a +2 bonus on initiative checks" and the attack bonus — the
+        # quickened state laid for the exposure's whole stretch (feat loop b7-small).
+        from .sheet import COLD_QUICKENED, COLD_QUICKENS
+
+        if row.get("severe_cold") and target.has_state(COLD_QUICKENS):
+            target.apply_effect(ActiveEffect(
+                name="quickened by the cold", kind="buff", key="cold-quickened",
+                source="severe cold", origin=f"rule:{rule}", duration="rounds",
+                rounds_left=int(hours) * 600, tags=(COLD_QUICKENED,)))
+        failed = taken = burned = 0
         made = 0
-        for i in range(max(0, int(hours))):
+        # Severe and extreme bands save more than once an hour (`saves_per_unit`: every
+        # 10 minutes, every minute, every 5), and the extreme ones burn lethally between
+        # saves with no save at all (`lethal_per_save`), CRB Cold and Heat Dangers.
+        every = max(1, int(row.get("saves_per_unit") or 1))
+        lethal = str(row.get("lethal_per_save") or "")
+        for i in range(max(0, int(hours)) * every):
+            if lethal:
+                burn = self.dice.roll(lethal, label=f"{row.get('name', rule)} (no save)",
+                                      visibility="hidden")
+                rolls.append(burn)
+                hit = self._apply_damage(target, burn.total, str(row.get("type", "untyped")))
+                hit["origin"] = f"rule:{rule}"
+                effects.append(hit)
+                burned += int(hit.get("amount", 0) or 0)
+                if target.is_down or target.hp <= 0:
+                    break
             dc = int(save.get("dc", 15)) + i * int(save.get("rises", 1))
             roll = self.dice.d20(target.save_modifiers(str(save.get("save", "fort")), ctx),
                                  label=f"{row.get('name', rule)} (Fortitude, DC {dc})",
@@ -40361,6 +43579,10 @@ class Engine:
         # The condition is the row's to name (`fatigues`), asked by tag, so this site adds
         # no literal condition key to the engine (tests/test_three_laws.py).
         cond = str(row.get("fatigues") or "")
+        # Rugged Northerner: "you do not become fatigued by frostbite or hypothermia".
+        if cond and str(row.get("against") or "") == "cold" \
+                and target.has_state(states.COLD_UNHINDERED):
+            cond = ""
         if taken and cond and not any(target.has_state(t) for t in states.tags_for(cond)):
             target.add_condition(cond, source=str(row.get("name", rule)))
             effects.append({"ref": target.ref, "kind": "condition", "condition": cond,
@@ -40378,6 +43600,8 @@ class Engine:
         danger = str(row.get("against") or rule)
         line += (f", {taken} nonlethal damage and {harm} ({cond or 'harmed'})." if taken
                  else f"; the {danger} did not get in.")
+        if burned:
+            line += f" The {row.get('name', rule)} itself deals {burned} lethal damage."
         line += self._hp_state_tell(crossed)
         return rolls, effects, line
 
@@ -40573,6 +43797,10 @@ class Engine:
             tell = (f"{actor.name} drinks the {c['name']}, {survival._amount(gallons)} "
                     f"gallon{'s' if gallons != 1 else ''}; thirst holds off for "
                     f"{max(0, due)} hours more.")
+            if row.get("alcohol"):                      # Drunken Brawler (b5-spells)
+                from . import spell_feats
+
+                tell += spell_feats.drunken_brawler(actor)
         else:
             freed = survival.drink(actor)
             effects = [{"ref": actor.ref, "kind": "drink", "at": well}]
@@ -41159,9 +44387,13 @@ class Engine:
     def _roll_or_suspend_stage(
         self, intent: Intent, actor: Actor, mods: list[Modifier], label: str,
         dc: int | None, partial: dict, state: dict, notation: str,
-        state_key: str = "attack_state", kind: str = "",
+        state_key: str = "attack_state", kind: str = "", twice: str = "",
     ) -> Roll:
         """One stage of a multi-stage intent: roll it, or hand it to the player and stop.
+
+        `twice` names a feat that has this d20 rolled twice and the better kept (feat loop
+        b4-maneuver, Tandem Trip): the player is asked for a second die, anybody else's is
+        rolled again (`_twice`).
 
         `kind` names a d20 roll for the luck feats (`rules/luck.py`): "attack" for the
         swing's to-hit. Left out, a roll no luck reaches (damage, the confirmation).
@@ -41189,6 +44421,9 @@ class Engine:
                         intent, actor, mods, label, dc, partial, kind, {state_key: state},
                         True))
                 face = partial.pop("player_face")
+                if twice and notation.strip() == "1d20":
+                    face = self._twice_face(intent, actor, mods, label, dc, state,
+                                            state_key, twice, face)
                 return self._took(self.dice.given_total(face, notation, mods, label=label))
             count, faces, _ = self.dice.parse(notation)
             raise _NeedsPlayerRoll(
@@ -41208,7 +44443,34 @@ class Engine:
                 {state_key: state},
             )
         rolled = self.dice.roll(notation, mods, label=label, visibility=intent.visibility)
+        if twice and notation.strip() == "1d20":
+            other = self.dice.roll(notation, mods, label=f"{label}, second die ({twice})",
+                                   visibility=intent.visibility)
+            self._luck_note(actor, {"id": twice.lower().replace(" ", "-")},
+                            f"{actor.name} rolls twice ({twice}): {rolled.raw} and "
+                            f"{other.raw}, the better kept.")
+            rolled = other if other.total > rolled.total else rolled
         return self._luck_npc(actor, mods, label, dc, kind, rolled) if lucky else rolled
+
+    def _twice_face(self, intent: Intent, actor: Actor, mods, label: str, dc, state: dict,
+                    state_key: str, twice: str, face: int) -> int:
+        """The player's two faces for a roll-twice d20 (feat loop b4-maneuver): the first
+        is kept in the stage's state and a second die asked for; the better of the two is
+        the face rolled with. Told behind the op, as luck is."""
+        first = state.pop("twice_first", None)
+        if first is None:
+            state["twice_first"] = int(face)
+            raise _NeedsPlayerRoll(
+                {"label": f"{label} — second die ({twice})", "die": "1d20",
+                 "actor": actor.name, "min": 1, "max": 20,
+                 "modifier": sum(m.value for m in mods),
+                 "breakdown": [m.as_dict() for m in mods], "dc": dc,
+                 "because": self._roll_why(intent, actor), "intent_id": intent.id},
+                {state_key: state})
+        self._luck_note(actor, {"id": twice.lower().replace(" ", "-")},
+                        f"{actor.name} rolls twice ({twice}): {first} and {face}, the "
+                        f"better kept.")
+        return max(int(first), int(face))
 
     def _roll_why(self, intent: Intent, actor: Actor) -> str:
         """The dice popup's subtitle for a roll the player makes: the plan's `because`,
@@ -41279,6 +44541,9 @@ class Engine:
             if kind:
                 prompt["luck"] = luck_mod.before_offers(actor, kind)
             raise _NeedsPlayerRoll(prompt, dict(extra_partial or {}))
+        ten = self._take_ten(actor, kind, mods, dc, label) if kind else None   # b5-other
+        if ten is not None:
+            return ten
         rolled = self.dice.d20(mods, label=label, visibility=intent.visibility)
         return self._luck_npc(actor, mods, label, dc, kind, rolled) if kind else rolled
 
@@ -41294,6 +44559,12 @@ class Engine:
         if kind.startswith(("attack", "save")):
             return not d20_succeeds(roll, int(dc))
         return roll.total < int(dc)
+
+    # What the save being rolled is made against (`effectspec.AGAINST` words), set by the
+    # two save doors around their roll and read by the luck offers (Exile's Path asks
+    # "against an enchantment"). A class default, so an engine that never set it answers
+    # nothing; it is the roll's own context, never a store (feat loop b3).
+    _luck_against: tuple = ()
 
     def _luck_note(self, who: Actor, doc: dict, said: str) -> None:
         self.__dict__.setdefault("_luck_said", []).append(
@@ -41331,16 +44602,21 @@ class Engine:
                 before = choice
                 self._luck_note(actor, doc, f"{actor.name} calls on {doc['name']} before "
                                             f"the roll (+{int(entry['bonus']['before'])}).")
+            else:
+                face, ten = self._luck_chosen_first(actor, choice, kind, mods, label, face)
+                if ten is not None:
+                    return ten
         extra: list[Modifier] = []
         if before:
             doc, entry = luck_mod.find(actor, before, "bonus")
             if doc:
                 extra.append(Modifier(int(entry["bonus"]["before"]),
-                                      f"{doc['name']} (before the roll)"))
+                                      f"{doc['name']} (before the roll)",
+                                      str(entry.get("bonus_type") or "")))
         start = int(first) if first is not None else face
         roll = self.dice.given(start, list(mods) + extra, label=label)
         offers = luck_mod.after_offers(actor, kind, roll, self._short(roll, dc, kind),
-                                       skip=before)
+                                       skip=before, against=self._luck_against)
         if first is None:
             if offers:
                 prompt = {
@@ -41369,7 +44645,8 @@ class Engine:
                                                 f"{int(first)}, then {face}.")
                 else:
                     roll = self.dice.given(int(first), list(mods) + extra + [Modifier(
-                        int(took["amount"]), f"{doc['name']} (after the roll)")],
+                        int(took["amount"]), f"{doc['name']} (after the roll)",
+                        str(entry.get("bonus_type") or ""))],
                         label=label)
                     self._luck_note(actor, doc, f"{actor.name} calls on {doc['name']} after "
                                                 f"the roll (+{int(took['amount'])}).")
@@ -41382,7 +44659,7 @@ class Engine:
         +4 when four more would make it (the GM knows the DC). The "before the roll" +8
         is never pre-committed by the engine (owner call, b2-styles)."""
         short = self._short(roll, dc, kind)
-        for o in luck_mod.after_offers(actor, kind, roll, short):
+        for o in luck_mod.after_offers(actor, kind, roll, short, against=self._luck_against):
             if o["kind"] == "reroll" and roll.natural != 1 and short is not True:
                 continue
             if o["kind"] == "bonus" and not (short and dc is not None
@@ -41403,7 +44680,8 @@ class Engine:
             else:
                 roll = Roll(die=roll.die, faces=list(roll.faces),
                             modifiers=list(roll.modifiers) + [Modifier(
-                                int(o["amount"]), f"{doc['name']} (after the roll)")],
+                                int(o["amount"]), f"{doc['name']} (after the roll)",
+                                str(entry.get("bonus_type") or ""))],
                             label=roll.label, visibility=roll.visibility)
                 self._luck_note(actor, doc, f"{actor.name} calls on {doc['name']} "
                                             f"(+{int(o['amount'])}).")
@@ -41414,6 +44692,7 @@ class Engine:
         """What follows a d20 once it stands: a held Surge of Success spent on it, a new
         one earned by a natural 20 on a save, and — a save failed — an ally's Lucky
         Halfling roll of the same save, taken in its place when it succeeds."""
+        roll = self._luck_lent(actor, kind, roll, dc)          # Bestow Luck (b5-other)
         if luck_mod.surge_terms(actor, kind):
             gone = actor.remove_effects(match=lambda e: luck_mod.SURGE in (e.tags or ()))
             for e in gone[:1]:
@@ -41441,6 +44720,126 @@ class Engine:
                 break
         return roll
 
+    # --- luck chosen before the die, and luck lent (feat loop b5-other) -----------------
+
+    def _luck_chosen_first(self, actor: Actor, choice: str, kind: str, mods, label: str,
+                           face: int) -> tuple[int, "Roll | None"]:
+        """(the face to go on with, a finished Roll or None) for a before-the-roll pick
+        that is not a bonus: Perfect Center's take 10 (the die is set aside: "take 10" is
+        no roll, so nothing after it can reroll it), or Combat Meditation's "roll twice
+        ... taking the better of the two results", paid with Meditation Master's +1. The
+        second die is the engine's, beside the player's own (Sure Grasp's shape)."""
+        doc, entry = luck_mod.find(actor, choice, "take_ten")
+        if doc and luck_mod.covers(entry, kind):
+            self._luck_note(actor, doc, f"{actor.name} takes 10 ({doc['name']}).")
+            return face, self.dice.given(10, list(mods),
+                                         label=f"{label} (taking 10, {doc['name']})")
+        doc, entry = luck_mod.find(actor, choice, "spends")
+        if doc and luck_mod.covers(entry, kind):
+            paid, paid_entry = luck_mod.paid_from(actor, entry)
+            if paid and luck_mod.spend(actor, paid, paid_entry):
+                other = self.dice.d20(list(mods), label=f"{label}, second die "
+                                      f"({doc['name']})", visibility="player")
+                self._luck_note(actor, doc, (
+                    f"{actor.name} spends {paid['name']} to roll twice ({doc['name']}): "
+                    f"{face} and {other.raw}, the better kept."))
+                return max(int(face), int(other.raw)), None
+        return face, None
+
+    def _take_ten(self, actor: Actor, kind: str, mods, dc, label: str) -> "Roll | None":
+        """Anybody but the player takes 10 when a `take_ten` feat lets them and 10 makes
+        the DC (Perfect Center), as the swimmer takes 10 when 10 makes it (`swim`): the
+        player chooses it on the popup instead (`_luck_chosen_first`)."""
+        doc = luck_mod.take_ten(actor, kind)
+        if doc is None or dc is None or int(dc or 0) <= 0 \
+                or 10 + sum(m.value for m in mods) < int(dc):
+            return None
+        self._luck_note(actor, doc, f"{actor.name} takes 10 ({doc['name']}).")
+        return self.dice.given(10, list(mods), label=f"{label} (taking 10, {doc['name']})")
+
+    def _luck_lent(self, actor: Actor, kind: str, roll: Roll, dc) -> Roll:
+        """Bestow Luck (ARG): an ally lends this creature Inexplicable Luck's +4 when the
+        roll falls short and four more would make it — the book's trigger, as every
+        creature but the player's own die is decided (`_luck_npc`); the ally's
+        immediate action is not counted (owner call). One lend a roll."""
+        if self._short(roll, dc, kind) is not True or self.scene is None:
+            return roll
+        for other, doc, lent, entry in luck_mod.lenders(actor, self.scene):
+            n = int(entry["bonus"]["after"])
+            if not luck_mod.covers(entry, kind) or roll.total + n < int(dc) \
+                    or not luck_mod.spend(other, lent, entry):
+                continue
+            self._luck_note(other, doc, f"{other.name} lends {actor.name} {lent['name']} "
+                                        f"({doc['name']}): +{n}.")
+            return Roll(die=roll.die, faces=list(roll.faces),
+                        modifiers=list(roll.modifiers) + [Modifier(
+                            n, f"{lent['name']} from {other.name}",
+                            str(entry.get("bonus_type") or ""))],
+                        label=roll.label, visibility=roll.visibility)
+        return roll
+
+    @staticmethod
+    def _easy_ft(actor) -> int:
+        """Feet of difficult terrain this creature crosses as normal in a move (feat loop
+        b4-other, `Grid.reachable(easy_ft=)`): the `difficult_ft` terms (Acrobatic Steps'
+        15), and all of it in a natural environment for a `move.difficult.natural` holder
+        (Light Step) — anywhere a place reads as wild, not a settlement's streets."""
+        from . import places as places_mod
+
+        easy = max(0, sum(m.value for m in actor._buff_mods("combat_mod", "difficult_ft")))
+        # "Each round" (b5-other): spent by an earlier walk this round (`feat_moves`).
+        if actor.has_state("movement.difficult.spent"):
+            easy = 0
+        wild = places_mod.terrain_of(str(actor.at or "")) not in ("", "urban")
+        if wild and actor.has_state("move.difficult.natural"):
+            easy += gridmod.Grid.EASY_ALL
+        return easy
+
+    @staticmethod
+    def _fast_healer(target: Actor, healed: int, origin: str) -> int:
+        """Fast Healer (APG, feat loop b4-other): "When you regain hit points ... through
+        magical healing, you recover additional hit points equal to half your Constitution
+        modifier (minimum +1)" — a heal a spell, an item or a class power gave (its stamp),
+        that restored something. Lay on hands counts: a supernatural power (owner call)."""
+        if healed <= 0 or not str(origin or "").startswith(("spell:", "item:", "ability:")):
+            return 0
+        extra = target.healing_extra()
+        return target.heal(extra) if extra else 0
+
+    def _confirm_against(self, actor: Actor, defender: Actor, mods, confirm: Roll,
+                         ac: int, state: dict) -> Roll:
+        """The struck creature's luck on a roll to confirm a critical against it (feat loop
+        b4-other, `luck.confirm_against`): Deathless Zealot's "must roll twice and take the
+        lowest result", then — the critical still confirmed — Defiant Luck's once-a-day
+        "force the creature that confirmed the critical hit against you to reroll". The
+        extra dice are the engine's whoever attacks; the player's own die is the first.
+        The reroll is spent by the book's trigger, a confirmed critical, as every other
+        creature's luck is (`_luck_npc`) — owner call: the player is not stopped mid-blow."""
+        vis = "player" if (actor.is_pc or defender.is_pc) else "hidden"
+        label = str(confirm.label or "Confirm critical")
+        for doc, _ in luck_mod.confirm_against(defender, "lowest")[:1]:
+            again = self.dice.d20(list(mods), label=f"{label}, rolled twice ({doc['name']})",
+                                  visibility=vis)
+            state["rolls"].append(again.as_dict())
+            low = again if again.total < confirm.total else confirm
+            self._luck_note(defender, doc, f"{actor.name} rolls the confirmation twice "
+                                           f"against {defender.name} and takes the lower "
+                                           f"({doc['name']}).")
+            confirm = low
+        if confirm.total >= int(ac):
+            for doc, entry in luck_mod.confirm_against(defender, "reroll"):
+                if not luck_mod.spend(defender, doc, entry):
+                    continue
+                again = self.dice.d20(list(mods), label=f"{label}, rerolled ({doc['name']})",
+                                      visibility=vis)
+                state["rolls"].append(again.as_dict())
+                self._luck_note(defender, doc, f"{defender.name} makes {actor.name} roll the "
+                                               f"confirmation again ({doc['name']}): "
+                                               f"{confirm.total}, then {again.total}.")
+                confirm = again
+                break
+        return confirm
+
     def _surge(self, actor: Actor, why: str) -> None:
         """Surge of Success, earned (a confirmed critical, a natural 20 on a save)."""
         eff = luck_mod.surge_effect(actor)
@@ -41463,6 +44862,7 @@ class Engine:
         rest off it. Every caller of this has always read one effect back, and a blow that
         split in two must not silently become invisible to the ones that did not change.
         """
+        was_standing = target.hp >= 0
         landed = self._intercept(target, amount, dtype, traits, lethality)
         if not landed:
             return {"ref": target.ref, "kind": "damage", "amount": 0, "rolled": amount,
@@ -41472,6 +44872,8 @@ class Engine:
                     "nonlethal": target.nonlethal, "note": "stopped before it landed"}
 
         effects = [self._land(pk) for pk in landed]
+        if was_standing and target.hp < 0:
+            self._ally_fell(target)
         effects.sort(key=lambda e: e["amount"], reverse=True)
         head, rest = effects[0], effects[1:]
         if rest:
@@ -42074,7 +45476,12 @@ def _mercy_lifts(actor, removes: dict, ca) -> list[str]:
     """The condition keys this character's chosen mercies lift, at their level."""
     catalogue = {_norm_word(k): v for k, v in (removes.get("catalogue") or {}).items()}
     out: list[str] = []
-    for pick in ca.chosen(actor, str(removes.get("choice") or "")):
+    # Extra Mercy (UM): "Select one additional mercy for which you qualify" — the feat's
+    # parenthetical held as `mercy.extra.<pick>`, asked per catalogue row.
+    picks = list(ca.chosen(actor, str(removes.get("choice") or "")))
+    picks += [k for k in catalogue if k not in picks
+              and actor.has_state(f"mercy.extra.{k.replace(' ', '-')}")]
+    for pick in picks:
         row = catalogue.get(pick) or {}
         if int(row.get("level", 1) or 1) <= ca.level_of(actor):
             out.extend(str(c) for c in row.get("lifts") or ())
@@ -42161,6 +45568,11 @@ _STATE_SAID = {
     # The owner's house rule (2026-10-01): a construct at 0 to -10. The clause says the
     # half the player can act on — it is not gone, and it can be mended.
     "broken": "{name} is broken: inert, but not destroyed",
+    # Diehard's choice taken below 0 (`Actor._fight_on`, feat loop b4-other).
+    "fighting on": "{name} fights on below 0 hit points, refusing to fall",
+    # Orc Ferocity (`Actor._orc_ferocity`): the day's one round, and only one.
+    "orc ferocity": "{name} fights on below 0 hit points by sheer ferocity, for one more "
+                    "round before the body gives out",
 }
 # The Bestiary's word for an undead creature at 0, and a construct past -10.
 _DESTROYED_SAID = "is destroyed"
@@ -42869,3 +46281,21 @@ def _to_rounds(amount: int, unit: str) -> int:
 
 def _to_minutes(amount: int, unit: str) -> int:
     return {"round": 0, "minute": 1, "hour": 60, "day": 1440}[unit] * int(amount)
+
+
+def _when_said(when) -> str:
+    """A `when` clause in words for a tell (feat loop b3): its words, not its dict — the
+    stance's tell printed "({'choice': 'power_attack', 'own_turn': True, ...})" to the
+    narrator. True flags by name, words as written, numbers left out."""
+    out: list[str] = []
+
+    def walk(v, k=""):
+        if isinstance(v, dict):
+            for kk, vv in v.items():
+                walk(vv, kk)
+        elif v is True:
+            out.append(k.replace("_", " "))
+        elif isinstance(v, str):
+            out.append(v.replace("_", " "))
+    walk(when if isinstance(when, dict) else {})
+    return ", ".join(dict.fromkeys(out)) or "in some cases"

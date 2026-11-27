@@ -244,6 +244,9 @@ _LITERAL_KEY_SITES = {
     # 2026-11-22 (round 2, body skills): a fall, a failed jump, a lost footing and a
     # throw from the saddle all write the one condition the book names, through `_prone`.
     "rules/bodyskills.py": (1, "prone, the book's word for every way a body falls"),
+    # Feat loop b5-maneuver: Fury's Snare writes the condition its text names, "Your
+    # tripped target gains the entangled condition".
+    "rules/maneuver_feats.py": (1, "entangled, the condition Fury's Snare's text names"),
 }
 
 
@@ -458,7 +461,63 @@ _REACHES = {
         "combat_mod", "charge_ac", a._roll_context(None, charge=True))),
     # Feat loop b2: the Strength carrying capacity is figured from (Cut Your Losses).
     ("combat_mod", "carry_str"): lambda a: _carry_str(a),
+    # Feat loop b3: damage a critical never multiplies (Raging Brutality), read by the
+    # attack's damage stage off this funnel call (`feat_events.damage_terms`).
+    ("combat_mod", "damage_unmultiplied"):
+        lambda a: sum(m.value for m in a._buff_mods("combat_mod", "damage_unmultiplied")),
+    # Feat loop b3: an animal companion's effective druid level (Boon Companion), read by
+    # `animal_companion.effective_level` with an offset that leaves room under the cap.
+    ("combat_mod", "companion_level"): lambda a: _companion_level(a),
+    # Feat loop b4-maneuver: skill ranks a feat adds (Human Spirit), read by
+    # `leveling.skill_ranks` into the total a character may place.
+    ("combat_mod", "skill_ranks"): lambda a: _skill_ranks(a),
+    ("combat_mod", "wild_empathy"): lambda a: _wild_empathy(a),
+    # Feat loop b4-other: a term's DR/— (Body Mastery), the night's healing doubled
+    # (Attuned to the Wild) and the hit points added to a rest or a cure (Fast Healer).
+    ("combat_mod", "dr"): lambda a: getattr(a.damage_reduction("slashing"), "amount", 0),
+    ("combat_mod", "natural_healing"): lambda a: _natural_healing(a),
+    ("combat_mod", "healing_extra"): lambda a: a.healing_extra(),
+    ("combat_mod", "difficult_ft"): lambda a: _easy_ft(a),
+    # Feat loop b5-other: a world-class bench's check (Brewmaster at the alchemist's).
+    ("combat_mod", "bench_check"): lambda a: _bench_check(a),
 }
+
+
+def _bench_check(a) -> int:
+    from rules import tradecraft
+
+    return sum(t["value"] for t in tradecraft.bench_check_terms(
+        a, 1, track="alchemist", name="Alchemist", ability="int"))
+
+
+def _wild_empathy(a) -> int:
+    from rules import animals
+
+    return sum(m.value for m in animals.empathy_mods(a))
+
+
+def _skill_ranks(a) -> int:
+    from rules import leveling
+
+    return leveling.skill_ranks(a)["total"]
+
+
+def _easy_ft(a) -> int:
+    from rules.engine import Engine
+
+    return Engine._easy_ft(a)
+
+
+def _natural_healing(a) -> int:
+    a.hp = 0
+    return a.rest("night")["healed"]
+
+
+def _companion_level(a) -> int:
+    from rules import animal_companion
+
+    a.level = 20
+    return animal_companion.effective_level(a, -10)
 
 
 def _reach(a) -> int:

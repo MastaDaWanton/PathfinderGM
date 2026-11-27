@@ -872,11 +872,113 @@ _OPTION_SHAPES = {
                     "speed."),
     "sliding_axe_throw": ("swing", "Sliding Axe Throw",
                           "A thrown axe along the ground: less to hit, a hit trips."),
+    # Feat loop b3.
+    "furious_finish": ("strike", "Furious Finish",
+                       "With Vital Strike while raging: the dice at their maximum, and the "
+                       "rage ends in fatigue."),
+    "pushing_assault": ("swing", "Pushing Assault",
+                        "With Power Attack two-handed: a hit pushes them 5 feet (10 on a "
+                        "critical) instead of the extra damage."),
+    "dragonslayer": ("swing", "Dragonslayer",
+                     "A critical on a breathing foe trades its extra damage for a "
+                     "silenced breath."),
+    "wingclipper": ("swing", "Wingclipper",
+                    "A critical on a winged flier trades its extra damage for grounding "
+                    "it."),
+    # Feat loop b4-combat (rules/strike_feats.py).
+    "death_or_glory": ("strike", "Death or Glory",
+                       "The whole round: one blow at a Large or larger foe, sharper and "
+                       "harder; it may answer in kind."),
+    "punch_through": ("strike", "Punch Through",
+                      "The whole round: one blow; a hit opens its damage reduction to "
+                      "allies who fight the same way."),
+    "deadly_finish": ("swing", "Deadly Finish",
+                      "A blow that leaves them below 0 makes them save or die."),
+    "reckless_aim": ("swing", "Reckless Aim",
+                     "At a foe in melee: surer shot, −1 AC; a natural 1 hits whoever "
+                     "fights them."),
+    "butterfly_sting": ("swing", "Butterfly's Sting",
+                        "A critical given away: the next ally's melee hit on them is the "
+                        "critical."),
+    "two_handed_throw": ("swing", "Two-Handed Throw",
+                         "A weapon thrown with both hands: half again your Strength on "
+                         "damage."),
+    "hamatulatsu": ("swing", "Hamatulatsu",
+                    "The fist pierces; a piercing critical sickens, or staggers the "
+                    "sickened."),
+    "cockatrice_strike": ("strike", "Cockatrice Strike",
+                          "The whole round: one strike at a foe off guard; a critical "
+                          "turns it to stone unless it resists."),
+    # Feat loop b4-maneuver.
+    "feinting_flurry": ("full", "Feinting Flurry",
+                        "With a flurry: a feint in place of the first blow."),
+    "gory_finish": ("strike", "Gory Finish",
+                    "One blow with your Weapon Focus weapon; if it fells the foe, a swift "
+                    "Intimidate shakes every foe within 30 feet who saw it."),
+    "tripping_twirl": ("strike", "Tripping Twirl",
+                       "The whole round, quarterstaff in both hands: a trip at every foe "
+                       "beside you."),
+    # Feat loop b5-maneuver.
+    "furys_snare": ("strike", "Fury's Snare",
+                    "A whip trip that lands lets the whip go to bind the fallen foe: "
+                    "entangled until they break or slip it."),
+    # Feat loop b5-core: Ready (CRB, Combat), one option per trigger the engine answers
+    # (rules/readied.py TRIGGERS) and the counterspell; `act` shape, no target.
+    "ready_reach": ("act", "Ready: strike when they close",
+                    "Your standard action held: strike the first foe who comes within "
+                    "reach, before they act."),
+    "ready_attacked": ("act", "Ready: strike when attacked",
+                       "Your standard action held: strike the first foe who attacks you, "
+                       "before their blow lands."),
+    "ready_charge": ("act", "Ready: set against a charge",
+                     "Your standard action held: strike a foe who charges you; a brace "
+                     "weapon deals double."),
+    "ready_cast": ("act", "Ready: strike a caster",
+                   "Your standard action held: strike a foe who begins a spell, so they "
+                   "must hold it together."),
+    "ready_patient": ("act", "Ready: Patient Strike",
+                      "The whole round held: strike the first foe who comes within reach, "
+                      "+2 to hit."),
+    "ready_counterspell": ("act", "Ready: counterspell",
+                           "Your standard action held: name a foe's spell as it is cast and "
+                           "answer it with the same spell or dispel magic."),
+    # Feat loop b6-rules: Rhino Charge's readied charge (rules/readied.py READY_CHARGE).
+    "ready_charge_attacked": ("act", "Ready: charge an attacker",
+                              "Your standard action held: charge, up to your speed, the "
+                              "first foe who attacks you."),
+    "ready_charge_cast": ("act", "Ready: charge a caster",
+                          "Your standard action held: charge, up to your speed, a foe who "
+                          "begins a spell."),
+    # Feat loop b6-rules: Stalwart (rules/stalwart.py), beside Fight defensively or Combat
+    # Expertise; and Total defense with the trade.
+    # Feat loop b7-moves: Tiger Pounce, beside Power Attack in Tiger Style.
+    "tiger_pounce": ("swing", "Tiger Pounce",
+                     "With Power Attack in Tiger Style: the penalty comes off your AC until "
+                     "your next turn, not off the blow."),
+    "stalwart": ("swing", "Stalwart",
+                 "With Fight defensively or Combat Expertise: the dodge bonus becomes DR/— "
+                 "until your next turn."),
+    # Feat loop b7-small.
+    "two_weapon_feint": ("full", "Two-Weapon Feint",
+                         "With two weapons: a feint in place of the first main-hand blow."),
+    "impact_bull_rush": ("swing", "Impact push",
+                         "A ranged critical that beats the foe's guard drives it back "
+                         "instead of knocking it down."),
+    "total_defense_stalwart": ("act", "Total defense (Stalwart)",
+                               "Guard with the dodge bonus traded for DR/— until your next "
+                               "turn: no attacks, and no attacks of opportunity."),
     "total_defense": ("act", "Total defense",
                       "Your standard action spent guarding: no attacks, and no attacks of "
                       "opportunity."),
     "feint": ("act", "Feint", "Bluff against the target's guard: they lose their "
                               "Dexterity against your next melee blow."),
+    # Feat loop b6-rules: Antagonize (rules/antagonize.py), by either skill.
+    "antagonize_diplomacy": ("act", "Antagonize (fluster)",
+                             "Diplomacy against 10 + the target's Hit Dice + Wisdom: a "
+                             "minute of -2 on its attacks at anyone but you."),
+    "antagonize_intimidate": ("act", "Antagonize (enrage)",
+                              "Intimidate against 10 + the target's Hit Dice + Wisdom: it "
+                              "turns on you next turn."),
     "disengaging_feint": ("act", "Disengaging Feint",
                           "Bluff against the target's guard: win, and you may move away "
                           "without their swing."),
@@ -895,7 +997,13 @@ _OPTION_SHAPES = {
 
 # Options whose whole effect is on the defender's side of the roll (Pinpoint Targeting's
 # armour ignored), so the sheet has no number of its own to show for them.
-_SAID_IN_WORDS = frozenset({"pinpoint_targeting"})
+_SAID_IN_WORDS = frozenset({"pinpoint_targeting", "furious_finish", "pushing_assault",
+                            "dragonslayer", "wingclipper",
+                            # Feat loop b4-combat:
+                            "punch_through", "deadly_finish", "butterfly_sting",
+                            "hamatulatsu", "cockatrice_strike",
+                            # Feat loop b6-rules: its number is the DR, not the sheet's.
+                            "stalwart"})
 
 
 def _signed(n: int) -> str:
@@ -1050,7 +1158,8 @@ def _attack_options(pc) -> dict:
             # What these do is the walk or the count of blows, not a number on the sheet.
             extra = {"spring_attack": "no attack of opportunity from the one struck",
                      "whirlwind_attack": "one blow at each foe in reach",
-                     "lunge": "+5 ft reach this turn"}.get(c)
+                     "lunge": "+5 ft reach this turn",
+                     "tripping_twirl": "a trip at each foe beside you"}.get(c)
             if extra:
                 opt["says"] = ", ".join(x for x in (opt["says"], extra) if x)
             if not opt["says"] and c in _SAID_IN_WORDS:
@@ -1085,6 +1194,13 @@ def _attack_options(pc) -> dict:
     guard = Engine.total_defense_effect(pc)
     own("total_defense", _option_numbers(ac=twin(effect=guard).ac() - base_ac),
         action="standard", op={"op": "total_defense"})
+    from rules import stalwart as stalwart_mod   # feat loop b6-rules
+
+    if stalwart_mod.held(pc):
+        n = int(guard.modifiers[0]["amount"])
+        dr = min(10, 2 * n) if pc.has_state(stalwart_mod.IMPROVED) else min(5, n)
+        own("total_defense_stalwart", f"DR {dr}/— in place of +{n} dodge AC",
+            action="standard", op={"op": "total_defense", "params": {"stalwart": True}})
     feint = skilluses.row(skilluses.FEINT)
     own("feint", f"Bluff {_signed(skill('bluff'))} against the target's guard",
         action=skilluses._action_of(pc, feint),
@@ -1107,6 +1223,32 @@ def _attack_options(pc) -> dict:
         own("disengaging_feint", f"Bluff {_signed(skill('bluff'))} against the target's guard",
             action="standard",
             op={"op": "check", "params": {"skill": "bluff", "feint": True, "disengage": True}})
+    from rules import antagonize as antagonize_mod   # feat loop b6-rules
+
+    if pc.has_state(antagonize_mod.TAG):
+        for sk in ("diplomacy", "intimidate"):
+            own(f"antagonize_{sk}", f"{sk.title()} {_signed(skill(sk))}", action="standard",
+                op={"op": "check", "params": {"skill": sk, "antagonize": True}})
+    # Feat loop b5-core: the readied actions (rules/readied.py), each greyed with the
+    # engine's own refusal.
+    from rules import readied as readied_mod
+
+    for key, trigger, action, patient in (
+            ("ready_reach", "enters_reach", "attack", False),
+            ("ready_attacked", "attacks_me", "attack", False),
+            ("ready_charge", "charges_me", "attack", False),
+            ("ready_cast", "casts", "attack", False),
+            ("ready_patient", "enters_reach", "attack", True),
+            ("ready_counterspell", "casts", "counterspell", False),
+            ("ready_charge_attacked", "attacks_me", "charge", False),
+            ("ready_charge_cast", "casts", "charge", False)):
+        why = readied_mod.refusal(pc, trigger, action, patient)
+        if why and (patient or action in ("counterspell", "charge")):
+            continue                       # offered only to those who may take it
+        own(key, readied_mod.said(action, trigger), why=why,
+            action="full-round" if patient else "standard",
+            op={"op": "ready", "params": {"trigger": trigger, "action": action,
+                                          **({"patient": True} if patient else {})}})
     own("tumble", f"Acrobatics {_signed(skill('acrobatics'))} against each foe's CMD",
         why=("Armour that slows you cannot tumble past foes."
              if skilluses._armour_slows(pc) else ""),
@@ -1195,6 +1337,31 @@ def _strike_out_of_reach(scene, pc, raw: list) -> str:
         return (f"From square {sq} {foe.name} would be {miss.feet} ft away, and you "
                 f"reach {miss.reach} ft — the blow could not land. Nothing was done: pick a "
                 f"square beside them, or strike without moving.")
+    return ""
+
+
+def _strike_after_two_moves(scene, pc, raw: list) -> str:
+    """The sentence that refuses a walk and a blow when the turn's move action is already
+    spent, or "" (feat loop b5-core). The walk would be the second move action, paid with
+    the standard (CRB, Action Types), and the blow behind it would be refused after the
+    walk — the move spent and the blow lost, the shape `_strike_out_of_reach` exists to
+    stop. A one-square walk that is the round's 5-foot step leaves the blow alone."""
+    from rules import stepping
+
+    if not scene.in_encounter or scene.move_spent.get(pc.ref) != scene.round:
+        return ""
+    here = scene.positions.get(pc.ref) if scene.has_grid else None
+    walked = False
+    for r in raw:
+        p = r.get("params") or {}
+        if r.get("op") == "move" and p.get("square") is not None and here is not None:
+            to = tuple(p["square"])
+            walked = walked or not stepping.is_step(scene, pc, here, to)
+            here = to
+        elif r.get("op") == "attack" and walked and not p.get("reaction"):
+            return ("You have already moved this turn: another move takes your standard "
+                    "action, so there is no blow after it. Move now and strike next turn, "
+                    "or strike from where you stand.")
     return ""
 
 
@@ -1405,6 +1572,7 @@ def _state(c) -> dict:
     from rules import houserules as houserules_mod
     from rules import residency
     from rules import schemes as schemes_mod
+    from rules.engine import Engine
 
     # The one answer to what the purse's coin is called here (`goods.coins_here`), the
     # same the engine's tells read: the room's tell said Saltmakers' while this said
@@ -1530,6 +1698,9 @@ def _state(c) -> dict:
                  "glued": bool(a.has_state("state.held.glued")),
                  # Held in a grapple, for the bar's Break free (`escape`, CRB p.200).
                  "grappled": bool(a.held_in_grapple),
+                 # Hampered by a dirty trick, for the bar's Shake off (`escape` how=trick,
+                 # feat loop b7-scoped).
+                 "tricked": Engine.trick_action(a),
                  "conditions": _shown_conditions(a)}
                 for r, a in shown.items()
             ],
@@ -4345,7 +4516,8 @@ def _put_back_free_actions(c, pending: list) -> None:
 # here, so a player on fire from a thrown flask, or glued by a tanglefoot bag, could only
 # type it and hope the planner sampled it. The bar offers each only while it applies.
 _COMBAT_OPS = {"attack", "move", "use_ability", "use_item", "manoeuvre", "cast",
-               "extinguish", "break_free", "escape", "total_defense", "check", "style"}
+               "extinguish", "break_free", "escape", "total_defense", "check", "style",
+               "ready"}                    # Feat loop b5-core
 # The checks the bar's Declare section may post (combat bar round 2, 2026-11-22): a feint
 # and a tumble, each to its own door (`skilluses.OWN_DOORS`). Any other check is a spoken
 # turn's, so `check` is not a door to every skill.
@@ -4440,7 +4612,8 @@ def combat_act(request):
     # spend the move and lose the blow (the owner's report of 2026-11-01: "move to (5,4);
     # strike giant rot grub", 25 ft from (5,4), the move walked and the blow refused).
     # And the order the player chose (2026-11-06): a walk after a full-round action.
-    stop = _strike_out_of_reach(scene, pc, raw) or _move_after_full_round(scene, pc, raw)
+    stop = _strike_out_of_reach(scene, pc, raw) or _move_after_full_round(scene, pc, raw) \
+        or _strike_after_two_moves(scene, pc, raw)
     if stop:
         return JsonResponse({"error": stop}, status=400)
 
@@ -6877,6 +7050,22 @@ def _run_npc_turns(c, agent, limit: int = 12) -> None:
                 "kind": "npc-turn", "ref": ref, "morale": True,
                 "outcomes": [o.as_dict() for o in broke]}))
             continue
+        # A dirty trick shaken off as the turn begins (feat loop b7-scoped,
+        # `Engine.trick_turn`): the action is spent, the rest of the turn planned after.
+        try:
+            shook = engine.trick_turn(ref)
+        except (IntentError, ValueError, KeyError) as exc:
+            c.turn_log.append({"kind": "npc-turn", "ref": ref,
+                               "error": f"trick: {str(exc)[:400]}"})
+            shook = None
+        if shook is not None and not shook.awaiting:
+            for o in shook.outcomes:
+                if o.tell:
+                    c.transcript.append({"who": "gm", "kind": "consequence",
+                                         "text": _plain_tells(c, [o])})
+            c.turn_log.append(history_mod.stamp(c, {
+                "kind": "npc-turn", "ref": ref, "trick": True,
+                "outcomes": [o.as_dict() for o in shook.outcomes]}))
         # A creature holding somebody in a grapple spends its turn keeping the hold (CRB
         # p.200: "you must continue to make a check each round, as a standard action, to
         # maintain the hold"), rolled by the engine — the grab's damage on a kept hold, the

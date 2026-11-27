@@ -127,7 +127,10 @@ def reactions_for(actor) -> list[Reaction]:
     # Slow Reactions' "cannot make attacks of opportunity for 1 round" (CRB rogue talent):
     # a timed effect's tag, gone when the effect ends (`Engine._sneak_riders`).
     if actor.has_state("reactions.none"):
-        return []
+        # Feat loop b7-small: Desperate Swing's once-a-day attack in total defense.
+        from .strike_feats import desperate_open
+
+        return [attack_of_opportunity(actor)] if desperate_open(actor) else []
     return [attack_of_opportunity(actor)]
 
 
@@ -217,13 +220,20 @@ def threatened_by(scene, watcher_ref: str, body: str = "medium") -> set:
     # Threatening a square is about being able to swing into it.
     if anchor is None or watcher is None or watcher.blocking_key("attack"):
         return set()
-    if disarmed_and_empty_handed(scene, watcher):
+    if disarmed_and_empty_handed(scene, watcher) or fights_unarmed(watcher):
         return set()
     reach = _reach_of(watcher)
     gap = reach_gap(watcher)
     shot = ranged_threat(watcher)
     if shot is not None:
         reach, gap = shot, False
+    # Feat loop b5-core: the whip (CRB, Weapon Descriptions): "you don't threaten the area
+    # into which you can make an attack" — until Improved Whip Mastery (UC): "you threaten
+    # the area of your natural reach plus 5 feet" (`WHIP_THREAT`, its document's tag).
+    elif _wields_whip(watcher):
+        if not watcher.has_state(WHIP_THREAT):
+            return set()
+        reach, gap = gridmod.natural_reach(watcher.size) + gridmod.SQUARE_FT, False
     if reach <= 0:
         return set()
     flat = gridmod.threatened_squares(anchor, watcher.size, reach=reach)
@@ -285,6 +295,64 @@ def disarmed_and_empty_handed(scene, actor) -> bool:
     return "improved unarmed strike" not in feats
 
 
+def fights_unarmed(actor, key: str | None = None) -> bool:
+    """An unarmed body in the book's sense: fists, no Improved Unarmed Strike.
+
+    CRB, Combat, Unarmed Attacks: "Striking for damage with punches, kicks, and head butts
+    is much like attacking with a melee weapon, except ... An unarmed character can't take
+    attacks of opportunity", and "Attacking unarmed provokes an attack of opportunity from
+    the character you attack, provided she is armed." Improved Unarmed Strike: "you are
+    considered to be armed even when you are unarmed" — its document's tag (the lethality
+    one it already lays), as the monk's and the Blood Bender's class strike. A body with
+    natural weapons — a race's claws, a borrowed form's bite, a printed block's attacks —
+    is armed. Feat loop b6-partials: until it, `_reach_of` left the rule out because the
+    bestiary fights with empty weapon lists; it asks the PRINT now, so it does not."""
+    try:
+        key = str(key or actor.wielded_key() or "unarmed").strip().lower()
+    except Exception:  # noqa: BLE001 - a body with nothing it can name
+        return False
+    if key not in ("unarmed", "unarmed strike"):
+        return False
+    from . import classfeatures
+    from .sheet import STRIKES_EITHER_WAY
+
+    if actor.has_state(STRIKES_EITHER_WAY) or actor.has_state(classfeatures.UNARMED_STRIKE):
+        return False
+    if (actor.weapon(key) or {}).get("stat_block") or getattr(actor, "flat_attack", None) \
+            is not None:
+        return False
+    if any(isinstance(e.payload, dict) and e.payload.get("natural_weapons")
+           for e in getattr(actor, "effects", ()) or ()):
+        return False
+    from . import animal_companion, feats as feats_mod
+
+    doc = animal_companion.natural_weapon_doc(actor) or (
+        actor._race_doc() if hasattr(actor, "_race_doc") else None) or {}
+    if doc.get("weapons") or any((feats_mod.document(f) or {}).get("natural_weapons")
+                                 for f in getattr(actor, "feats", ()) or ()):
+        return False
+    return True
+
+
+def provoked_by_unarmed(scene, actor_ref: str, target_ref: str,
+                        weapon_key: str | None = None) -> list[tuple[str, Reaction]]:
+    """The attack of opportunity an unarmed blow owes the armed one it is aimed at
+    (`fights_unarmed`'s rule), asked as `provoked_by_maneuver` asks it: the target alone,
+    if it threatens a square the attacker fills, sees it, and is not on its side."""
+    actor = scene.actors.get(actor_ref)
+    target = scene.actors.get(target_ref)
+    anchor = scene.positions.get(actor_ref)
+    if not scene.has_grid or actor is None or target is None or anchor is None \
+            or actor_ref == target_ref or not fights_unarmed(actor, weapon_key):
+        return []
+    if _allied(scene, target_ref, actor_ref) or _cannot_see(scene, target_ref, actor_ref):
+        return []
+    zone = threatened_by(scene, target_ref, actor.size)
+    if not any(sq in zone for sq in gridmod.footprint((anchor[0], anchor[1]), actor.size)):
+        return []
+    return [(target_ref, r) for r in reactions_for(target) if r.fires_on("provoking_action")]
+
+
 def _own_weapons_off(scene, actor) -> list[str]:
     """What this creature owns that the props ledger has somewhere other than its hand."""
     return [str(r.get("from_")) for r in getattr(scene, "props", ()) or ()
@@ -296,6 +364,16 @@ def _own_weapons_off(scene, actor) -> list[str]:
 # 5 feet of you" (UC). The feet are the tag's leaf, so a feat that widens it (Improved
 # Snap Shot's 15 feet) is a document line: the longest held is the one that counts.
 RANGED_THREAT = "threat.ranged"
+
+
+# Improved Whip Mastery's tag (feat loop b5-core).
+WHIP_THREAT = "threat.whip"
+
+
+def _wields_whip(actor) -> bool:
+    from . import shooting
+
+    return shooting._base(actor, actor.equipped or "") == "whip"
 
 
 def ranged_threat(actor) -> int | None:
@@ -370,17 +448,19 @@ def reach_with(actor, weapon_key: str | None) -> tuple[int, bool]:
     from . import weapons as weapons_mod
 
     natural = gridmod.natural_reach(actor.size)
-    more = _reach_more(actor)
+    more = _reach_more(actor, weapon_key)
     if weapon_key and weapons_mod.has_trait(weapon_key, "reach"):
         return natural * 2 + more, True
     return natural + more, False
 
 
-def _reach_more(actor) -> int:
+def _reach_more(actor, weapon_key: str | None = None) -> int:
     """Feet the bearer's effects and feats add to melee reach (the `reach` target, feat
     loop b2): Lunge's "+5 feet until the end of your turn" (`when: {"own_turn": true}`),
     Combat Patrol's widened threat. Asked with the moment, so `own_turn` is answered by
-    the scene's own turn order; no moment, no own turn."""
+    the scene's own turn order; no moment, no own turn. The weapon swung is in the
+    context too (feat loop b5-maneuver): Marid Style's "your reach with your unarmed
+    strike increases by 5 feet" asks `when.weapon.key` "unarmed" (no weapon is the body)."""
     if not hasattr(actor, "_buff_mods"):
         return 0
     if not actor.has_state("reach.extended") and not any(
@@ -394,6 +474,7 @@ def _reach_more(actor) -> int:
                                   and sit.scene.current_ref() == actor.ref)}
     if sit is not None:
         ctx["situation"] = sit
+    ctx["weapon"] = {"key": str(weapon_key or "unarmed").strip().lower()}
     try:
         return max(0, sum(m.value for m in actor._buff_mods("combat_mod", "reach", ctx)))
     except Exception:  # noqa: BLE001 — a sheet the documents cannot read reaches as it is
@@ -422,8 +503,17 @@ def provoked_by_move(scene, mover_ref: str, start, end) -> list[tuple[str, React
         return []
 
     # A five-foot step provokes nothing. Measured rather than declared, because a GM that
-    # has to remember to say "this is a step" will not.
-    if gridmod.distance(tuple(start), tuple(end)) <= gridmod.SQUARE_FT:
+    # has to remember to say "this is a step" will not. Feat loop b5-core: measured by the
+    # step's rules, not its length alone (rules/stepping.py) — a square more after a walk,
+    # or into difficult terrain, is movement and provokes as movement does.
+    from . import stepping
+
+    if stepping.is_step(scene, mover, start, end):
+        return []
+    # Feat loop b7-moves: Monkey Style's crawl provokes nothing (rules/feat_moves.py).
+    from . import feat_moves
+
+    if feat_moves.crawl_unprovoking(mover):
         return []
 
     left = set(gridmod.footprint(tuple(start), mover.size))
