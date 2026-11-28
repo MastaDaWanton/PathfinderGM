@@ -50,6 +50,10 @@ def replay_plan(rec, tmp_path, monkeypatch):
         return Reply(replies.pop(0))
 
     monkeypatch.setattr(gm_client, "chat", chat)
+    # The pick-out question (`acts_to_ops.picked_out`, 2026-11-28) is newer than every
+    # recording: no reply of it was kept, and asked here it would eat the next call's
+    # reply. Answered as a failed call, which leaves the turn to the doors recorded.
+    monkeypatch.setattr(interpret, "confirm_picked", lambda *a, **k: None)
     with override_settings(CAMPAIGN_DIR=str(tmp_path)):
         p = tmp_path / f"{rec['save_before']['id']}.json"
         p.write_text(json.dumps(rec["save_before"]), encoding="utf-8")

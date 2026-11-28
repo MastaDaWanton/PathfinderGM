@@ -98,6 +98,12 @@ class Row:
     # stands_in`): {"asked", "kind", "place"}. The turn is held and the question asked
     # (`offered`), never walked unasked (owner ruling 2026-11-28, card 1).
     offer: dict = field(default_factory=dict)
+    # Two people here the words fit equally (`picked_out`): the turn is held and this
+    # question asked, "Which do you mean: …?", with the candidates' names.
+    which: str = ""
+    which_of: list = field(default_factory=list)
+    # The ref of somebody this row's words made real out of the crowd (`picked_out`).
+    stepped: str = ""
 
     def record(self) -> dict:
         out = {"act": self.act, "ops": list(self.ops)}
@@ -120,6 +126,8 @@ class Row:
             out["unheld"] = self.unheld
         if self.offer:
             out["offer"] = dict(self.offer)
+        if self.which:
+            out["which"] = self.which
         return out
 
 
@@ -175,6 +183,10 @@ def person(scene, words) -> str:
     said = " ".join(str(words or "").split())
     if not said or scene is None:
         return ""
+    held = (getattr(scene, "actors", {}) or {}).get(said)
+    if held is not None and re.fullmatch(r"c\d+", said):
+        # A ref the table itself wrote (`picked_out`, for two people called alike).
+        return "" if held.is_pc else said
     if said.lower() in _PRONOUNS:
         # The pronoun against the pronouns the engine holds for each person here (the
         # sheet's `pronouns`, a closed vocabulary): "I toss her five silver" with a woman
@@ -3298,6 +3310,199 @@ def victims(rows: list[Row], frame: dict | None, scene, *, ask=None) -> list[str
             f", a {man}" if man else "")
         notes.append(row.note)
     return notes
+
+
+# Acts done TO somebody, whose target may be picked out of the room or the crowd.
+PICKED_ACTS = VIOLENT_ACTS | {"talk", "insult", "threaten", "request"}
+_IN_THE_CROWD = "somebody else in the crowd around you"
+_SHOWN = "somebody else, not listed, whom the story just showed"
+_THE_WHOLE_CROWD = "the crowd, or everyone here, as a whole"
+
+
+def picked_out(rows: list[Row], frame: dict | None, scene, *, ask=None, world=None,
+               shown=(), turn: int = 0) -> list[str]:
+    """The person a deed is done to, picked out by the ENGINE: one standing here, one who
+    steps out of the crowd, or the question "which one?" — never a model's guess.
+
+    Playtest 2026-11-27 (her Vormoor game): "punch the person nearest to me" (P32) landed
+    on Pipsen, the only person the engine held at the market, because the village had no
+    crowd (`rules/crowds.busy`) and the victim question could only choose among those
+    standing; nobody "in the crowd" could be spoken to at all (P8, P24, P59). The owner's
+    card of 2026-11-28: anyone addressed or acted on becomes real automatically.
+
+    For a talk or a blow out of a fight whose target names nobody here (`person`), ONE
+    question (`interpret.confirm_picked`) lists the people here plus one more closed
+    answer: the crowd, when one stands, else somebody the story just showed. Then:
+      * picked by nearness ("the nearest", "anyone"): the nearest of those meant by the
+        squares people keep (`nearest`); the crowd counts at its nearest free square
+        (`crowds.nearest_square`), and wins only when strictly nearer than anyone standing;
+      * picked by description: the one person it fits; two or more is `row.which`, the
+        Inform/Infocom "Which do you mean" (the turn is held and asked, `which_one`);
+        none standing, and the crowd meant, is somebody new from it;
+      * somebody new is a population record (a life: work, want, face) and a body with
+        a pool name (`population.embody`, the one door), standing on the crowd square
+        they were picked from. With no crowd they must be shown on the page just written
+        (`shown`, the GM's last passages): the head word of the player's words has to be
+        there, or nobody is made — "I talk to the king" mints no king.
+    The target words are then the new person's own name, so the steps after this one
+    (`victims`, `address_the_named`, the plan) find them. `ask` None makes nobody."""
+    from rules import crowds, population
+
+    from . import interpret, judgement
+
+    notes: list[str] = []
+    if not frame or ask is None or scene is None or not hasattr(scene, "pc") \
+            or scene.pc() is None or getattr(scene, "in_encounter", False):
+        return notes
+    actions = frame.get("actions") or []
+    actors = getattr(scene, "actors", {}) or {}
+    decided = []     # (row, action, words, ref, square, nearness, record, how)
+    for row in rows:
+        a = actions[row.index] if row.index < len(actions) else {}
+        if row.act not in PICKED_ACTS or row.intents or not interpret.acting(a):
+            continue
+        words = " ".join(str(a.get("target") or "").split())
+        if not words or words.lower() in _PRONOUNS | {"it"} or person(scene, words) \
+                or judgement._plural_role(words):
+            continue
+        crowd = crowds.standing(scene)
+        passage = "" if crowd is not None else " ".join(list(shown or ())[-2:])
+        here = [x for x in _standing_here(scene) if x.name]
+        people = [(x.ref, label(x)) for x in here]
+        if crowd is not None or passage:
+            people.append((interpret.OTHER, _IN_THE_CROWD if crowd is not None else _SHOWN))
+        if crowd is not None:
+            people.append((interpret.EVERYONE, _THE_WHOLE_CROWD))
+        if not people:
+            continue
+        got = ask(str(a.get("span") or words), words, people, shown=passage)
+        if got is None:
+            row.note = "the question of who the words pick out failed"
+            continue
+        if interpret.EVERYONE in got["meant"]:
+            # Said to the crowd as a whole: nobody in particular is made from it.
+            row.note = f"{words!r} is the crowd as a whole: nobody singled out"
+            continue
+        real = [r for r in got["meant"] if r in actors]
+        other = interpret.OTHER in got["meant"]
+        nearness = got["picks"] == "nearest"
+        ref, square, rec = "", None, None
+        if nearness:
+            ref = nearest(scene, [r for r in real if not _ours(actors[r])] or real)
+            if other and crowd is not None:
+                near = crowds.nearest_square(scene, crowd)
+                gap = scene.distance_between(scene.pc().ref, ref) if ref else None
+                if not ref or (near is not None and gap is not None and near[1] < gap):
+                    ref, square = "", (near[0] if near else ())
+            how = "the nearest the words could mean"
+        elif len(real) > 1:
+            # The one the player is already dealing with is who a tie means (Inform ranks
+            # before it asks); else the question.
+            ref = addressed(scene) if addressed(scene) in real else ""
+            if not ref:
+                row.which_of = _by_nearness(scene, real)
+                row.which = _which_question(scene, row.which_of)
+                notes.append(f"{words!r}: {row.which}")
+                continue
+            how = "the one the player is dealing with"
+        else:
+            ref = real[0] if real else ""
+            if not ref and other and crowd is not None:
+                near = crowds.nearest_square(scene, crowd)
+                square = near[0] if near else ()
+            how = "the one the words describe"
+        if not ref and other and crowd is None:
+            # No crowd: "the story showed them" holds only for somebody the population
+            # recorded here from the page (seen-people) and gave no body: the engine's
+            # record decides, not the model's word. "I talk to the king" makes no king.
+            rec = population.here_as(scene, words) or population.described_here(scene, words)
+            if rec is not None and rec.get("ref") in actors:
+                rec = None
+            square = () if rec is not None else None
+        if not ref and square is None:
+            if not real and not other:
+                row.note = f"nobody here or in the crowd answers to {words!r}"
+            continue
+        decided.append((row, a, words, ref, square, nearness, rec, how))
+    if any(r.which for r in rows):
+        # The turn is held on the question: nobody is made for a line not yet run.
+        return notes
+    for row, a, words, ref, square, nearness, rec, how in decided:
+        if not ref:
+            actor = _step_out(scene, world, words, square or None, nearness=nearness,
+                              turn=turn, rec=rec)
+            ref = row.stepped = actor.ref
+            how = "stepped out of the crowd" if rec is None else "the one the story showed"
+        a["target"] = actors[ref].name
+        if person(scene, a["target"]) != ref:
+            # Two people called alike: the ref is the unambiguous name (`person` takes it).
+            a["target"] = ref
+        notes.append(f"{words!r} is {actors[ref].name} ({ref}): {how}")
+    return notes
+
+
+def _step_out(scene, world, words: str, square, *, nearness: bool, turn: int,
+              rec: dict | None = None):
+    """Somebody becomes a real person: a record with a life (work, want, face), a body
+    with a pool name, standing on `square` (None: placed by zone), kept in the save for
+    good. Picked only by nearness, they are known by their work ("the cook"); else by the
+    player's own words ("the fishwife"). `rec`: the record seen-people already wrote."""
+    from rules import names as names_mod
+    from rules import population
+
+    from . import judgement
+
+    if rec is None:
+        body = (names_mod.appearance_for(world, scene.location_id, own="")
+                if world is not None else "")
+        # "a fishwife" is known from here as "the fishwife": she is somebody now.
+        if not nearness:
+            words = "the " + population._ARTICLE.sub("", words)
+        rec = population.note(scene, "somebody in the crowd" if nearness else words,
+                              turn=turn, body=body, fresh=True)
+        if nearness:
+            rec["phrase"] = f"the {rec['life'].get('work_name') or 'passer-by'}"
+    rec["shown"] = turn
+    actor = judgement.embody(scene, rec["phrase"], world=world, rec=rec, at=square)
+    if not any(e.get("ref") == actor.ref for e in scene.cast):
+        scene.cast.append({"who": rec["phrase"], "turn": int(turn), "ref": actor.ref})
+    return actor
+
+
+def _which_question(scene, refs: list[str]) -> str:
+    """"Which do you mean: the sergeant (10 feet away), or the spearman (30 feet away)?" —
+    nearest first, by the squares people keep."""
+    from . import narration
+
+    pc = scene.pc()
+    bits = []
+    for r in _by_nearness(scene, refs):
+        gap = scene.distance_between(pc.ref, r)
+        bits.append(narration.definite(str(scene.actors[r].name))
+                    + (f" ({gap} feet away)" if gap is not None else ""))
+    return "Which do you mean: " + (", ".join(bits[:-1]) + ", or " + bits[-1]) + "?"
+
+
+def _by_nearness(scene, refs: list[str]) -> list[str]:
+    pc = scene.pc()
+
+    def far(r):
+        gap = scene.distance_between(pc.ref, r)
+        return (999 if gap is None else gap, r)
+
+    return sorted(refs, key=far)
+
+
+def which_one(rows: list[Row], frame: dict | None = None) -> dict | None:
+    """The first held "which one?" of the turn, with the target words it asks about, or
+    None."""
+    row = next((r for r in rows if r.which), None)
+    if row is None:
+        return None
+    acts = (frame or {}).get("actions") or []
+    a = acts[row.index] if row.index < len(acts) else {}
+    return {"question": row.which, "refs": list(row.which_of),
+            "words": " ".join(str(a.get("target") or "").split())}
 
 
 def _pronoun_victim(scene, words: str, fighting: bool) -> str:

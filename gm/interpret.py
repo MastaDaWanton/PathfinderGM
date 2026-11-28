@@ -3030,6 +3030,127 @@ def confirm_victims(span: str, words: str, people, *,
     return list(dict.fromkeys(str(r) for r in got if str(r) in refs))
 
 
+# --- picking somebody out (acts_to_ops.picked_out) -------------------------------------
+#
+# Playtest 2026-11-27 (her Vormoor game, P32): "punch the person nearest to me" went to
+# Pipsen, the one person the engine held at the market, because nobody else could be
+# answered; no crowd member could be addressed at all. The question lists the people here
+# AND, as one more closed answer, the crowd (or, with no crowd, somebody the story just
+# showed): the model says who the words could mean and whether they pick by nearness or
+# by description; the ENGINE then measures squares, steps somebody out of the crowd, or
+# asks "which one?" (the Infocom/Inform "Which do you mean" question, Recipe Book §6.17).
+# No model guesses an identity or authors a name.
+OTHER = "other"
+EVERYONE = "everyone"
+PICKS = ("nearest", "described")
+_PICK_DEMOS = [
+    ("I punch the person nearest to me",
+     [("c2", "Pipsen Duskwatch (a man)"), (OTHER, "somebody else in the crowd around you")],
+     {"meant": ["c2", OTHER], "picks": "nearest"}),
+    ("I ask a fishwife what the catch was like",
+     [("c1", "the keeper of the general store (a man)"),
+      (OTHER, "somebody else in the crowd around you")],
+     {"meant": [OTHER], "picks": "described"}),
+    ("I talk to the guard",
+     [("c1", "the sergeant (a guard)"), ("c2", "a spearman of the watch (a guard)"),
+      ("c3", "a cloth merchant"), (OTHER, "somebody else in the crowd around you")],
+     {"meant": ["c1", "c2"], "picks": "described"}),
+    # Measured live 2026-11-28 on the owner's Branford save: "I ask a woman in the crowd
+    # where the toll house is" with four women here was answered `described`, and the turn
+    # was held on "Which do you mean" over four people. "A woman" is any woman: Inform's
+    # indefinite article, which picks without asking.
+    ("I ask a woman in the crowd where the well is",
+     [("c1", "Ruska (a woman)"), ("c2", "the smith (a man)"), ("c3", "Ashla (a woman)"),
+      (OTHER, "somebody else in the crowd around you")],
+     {"meant": ["c1", "c3", OTHER], "picks": "nearest"}),
+    ("I wave down the man with the cart",
+     [("c1", "the carter with his handcart (a man)"), ("c2", "a girl selling ribbons"),
+      (OTHER, "somebody else in the crowd around you")],
+     {"meant": ["c1"], "picks": "described"}),
+    ("I shout at anyone who'll listen",
+     [("c1", "the innkeeper (a woman)"), (OTHER, "somebody else in the crowd around you")],
+     {"meant": ["c1", OTHER], "picks": "nearest"}),
+    ("I ask the old woman by the well for directions",
+     [("c1", "the smith (a man)"),
+      (OTHER, "somebody else, not listed, whom the story just showed")],
+     {"meant": [OTHER], "picks": "described"}),
+    ("I call out to the crowd to make way",
+     [("c1", "the innkeeper (a woman)"), (OTHER, "somebody else in the crowd around you"),
+      (EVERYONE, "the crowd, or everyone here, as a whole")],
+     {"meant": [EVERYONE], "picks": "described"}),
+    ("I kick the cart",
+     [("c1", "a carter (a man)"), (OTHER, "somebody else in the crowd around you"),
+      (EVERYONE, "the crowd, or everyone here, as a whole")],
+     {"meant": [], "picks": "described"}),
+    ("I talk to the king",
+     [("c1", "the smith (a man)"),
+      (OTHER, "somebody else, not listed, whom the story just showed")],
+     {"meant": [], "picks": "described"}),
+]
+
+
+def pick_messages(span: str, words: str, people, shown: str = "") -> list[dict]:
+    system = ("In a role-playing game the player's character speaks to or acts on somebody. "
+              "Here are the people standing nearby, each with a ref, and one more answer, "
+              f"'{OTHER}', for somebody not listed. Answer two questions. 'meant': which of "
+              "them could the player's words mean: everyone the words could fit for 'the "
+              "nearest', 'someone', 'anyone'; only those who fit a description; "
+              f"'{OTHER}' when the words describe somebody none of the listed people is; "
+              f"'{EVERYONE}' when they mean the crowd or everyone as a whole; nobody ([]) "
+              "when the words fit no one or name a thing, not a person. 'picks': 'nearest' when the words "
+              "pick by nearness or anybody will do ('a woman', 'one of the guards', any one "
+              "of those it fits), 'described' when they pick one particular person by a name "
+              "or a description ('the woman', 'the guard').")
+    out = [{"role": "system", "content": system}]
+
+    def ask(deed, here, passage=""):
+        listed = "\n".join(f"{ref}: {label}" for ref, label in here)
+        story = f"The story just now: {passage}\n" if passage else ""
+        return f"{story}People here:\n{listed}\nThe player: {deed}"
+
+    for deed, here, answer in _PICK_DEMOS:
+        out.append({"role": "user", "content": ask(deed, here)})
+        out.append({"role": "assistant", "content": json.dumps(answer)})
+    deed = span if (not words or words.lower() in str(span).lower()) else f"{span} ({words})"
+    out.append({"role": "user", "content": ask(deed or words, people, shown)})
+    return out
+
+
+def confirm_picked(span: str, words: str, people, *, shown: str = "",
+                   model: str | None = None) -> dict | None:
+    """Who among `people` ((ref, label) pairs; `OTHER` is the one not listed) the words in
+    `span` could mean, and how they pick: {"meant": [...], "picks": "nearest"|"described"}.
+    None when the call fails (the caller then decides nothing)."""
+    from . import client
+    from play import modelcfg
+
+    refs = [str(r) for r, _ in people]
+    if not refs:
+        return {"meant": [], "picks": "described"}
+    cfg = modelcfg.for_role("interpreter")
+    if not cfg.get("model"):
+        cfg = modelcfg.for_role("narrator")
+    schema = {"type": "object",
+              "properties": {"meant": {"type": "array",
+                                       "items": {"type": "string", "enum": refs}},
+                             "picks": {"type": "string", "enum": list(PICKS)}},
+              "required": ["meant", "picks"]}
+    try:
+        reply = client.chat(pick_messages(span, words, people, shown), model or cfg["model"],
+                            cfg["host"], as_json=True, think=False, temperature=0.0,
+                            num_predict=30 + 8 * len(refs),
+                            provider=cfg.get("provider", "ollama"),
+                            api_key=cfg.get("api_key", ""), schema=schema)
+        got = reply.json() or {}
+    except Exception:  # noqa: BLE001 — a failed question decides nothing
+        return None
+    meant, picks = got.get("meant"), got.get("picks")
+    if not isinstance(meant, list) or picks not in PICKS:
+        return None
+    return {"meant": list(dict.fromkeys(str(r) for r in meant if str(r) in refs)),
+            "picks": picks}
+
+
 # --- in the turn ---------------------------------------------------------------------
 #
 # First integration (2026-09-27), additive by design: the research's advice was to keep
