@@ -293,3 +293,24 @@ def test_the_first_sight_sentence_carries_the_gear_written_by_code():
     assert "guisarme" in text and text.count("at the belt") <= 1, text
     guard.weapons, guard.kit_pending = [], {}
     assert "guisarme" not in person_look.sentence(guard, scene)
+
+
+def test_a_hidden_person_named_on_the_page_is_not_described_as_standing_there():
+    """Her inn, replayed: Drenn Ironvale stood there hidden, out of PEOPLE HERE NOW, and
+    the open matter's sentence named him ("the innkeeper mentions Drenn Ironvale is in
+    need of more Glowvine"); the first-sight backstop then appended his face and gear —
+    a man nobody could see, described as standing there. Seen, he is owed a face."""
+    from gm import judgement
+    from rules.activeeffect import ActiveEffect
+
+    agent, _ = scene_at(MARKET, [("Drenn Ironvale", "guildhand")])
+    scene = agent.engine.scene
+    drenn = next(a for a in scene.actors.values() if a.name == "Drenn Ironvale")
+    drenn.appearance, drenn.described = "Orc: Powerfully built.", False
+    beat = "The innkeeper mutters that Drenn Ironvale is in need of more Glowvine."
+    drenn.apply_effect(ActiveEffect(name="hidden", kind="condition", key="hidden",
+                                    source="test", duration="until-dismissed",
+                                    tags=("state.hidden",)))
+    assert drenn.ref not in judgement.settle_descriptions(scene, beat)
+    drenn.effects = [e for e in drenn.effects if "state.hidden" not in (e.tags or ())]
+    assert drenn.ref in judgement.settle_descriptions(scene, beat)
