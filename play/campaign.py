@@ -430,6 +430,9 @@ class Campaign:
             "cargo": ([dict(x) for x in self.scene.cargo], []),
             "trade_pressure": ({k: dict(v) for k, v in self.scene.trade_pressure.items()},
                                {}),
+            # The walk last asked about (2026-11-28): a reload between the question and
+            # the answer keeps it.
+            "offered": (dict(self.scene.offered), {}),
         }
         payload["scene"].update({k: v for k, (v, default) in kept.items() if v != default})
         p = self.path()
@@ -571,6 +574,7 @@ class Campaign:
             cargo=[dict(x) for x in (s.get("cargo") or []) if isinstance(x, dict)],
             trade_pressure={str(k): dict(v) for k, v in (s.get("trade_pressure") or {}).items()
                             if isinstance(v, dict)},
+            offered=dict(s.get("offered") or {}),
             sea=dict(s.get("sea") or {}),
             road=dict(s.get("road") or {}),
             at=str(s.get("at") or ""),

@@ -998,7 +998,7 @@ _STILL_TALKING_OPS = frozenset({"say", "give", "buy", "sell", "haggle", "provoke
 
 
 def leave_before_leaving(raw_intents, player_text: str, scene, frame=None, *,
-                         notes: list | None = None):
+                         notes: list | None = None, walked_off: bool = False):
     """A deed in the player's own line that ends the talk is their leave-taking.
 
     The owner's ruling, 2026-10-17 (docs/conversation.md): going to bed or up to a room,
@@ -1078,7 +1078,11 @@ def leave_before_leaving(raw_intents, player_text: str, scene, frame=None, *,
     # "walk to a herbalist stall" (the walk struck as a walk across the market) ended the
     # talk with Snik Dunmoor. Walking up to somebody, or across the room, is not walking
     # off. A `leave`, a `journey` and a `rest` are leavings by what they are.
-    walks = bool(have & (_LEAVING_OPS[1] | {"journey"}))
+    # And a walk the reader read as going elsewhere that found nowhere to go
+    # (`walked_off`: a `go` row with `Row.nowhere`, which excludes walks across the room):
+    # playtest 2026-11-27 P28, "continue past the Orc and walk toward the tavern" in a
+    # village with no tavern kept her in the conversation, unmoved. She still walks away.
+    walks = bool(have & (_LEAVING_OPS[1] | {"journey"})) or walked_off
     # A walk that takes everybody in the conversation along walks off from nobody.
     # Playtest 2026-11-17 #39: "I go to the broken pen, and the smuggler comes with me"
     # (travel with c28) took her leave of him first, the tell said so, and the page
@@ -5181,7 +5185,7 @@ def movement_within(player_text: str, known=()) -> list[tuple[int, int, str]]:
 
 
 def keep_movement_in_the_scene(raw_intents, player_text: str, scene, known=(),
-                               notes: list | None = None) -> list:
+                               notes: list | None = None, reading=None) -> list:
     """A `travel` to a place that is not here, and a `found` the player never declared,
     are dropped when the player's words only move within the scene (`movement_within`);
     the turn becomes the narrated walk across the room.
@@ -5212,6 +5216,15 @@ def keep_movement_in_the_scene(raw_intents, player_text: str, scene, known=(),
                 return True
         return False
 
+    # The places the reading's own walks name, found as the table finds them: a travel to
+    # one of them is the player's, whatever the spelling. Live on fix/pt-intent (her save,
+    # 2026-11-28): "I go to the guild hall and approach the counter" — read `go: the guild
+    # hall`, found as the guildhall — had the plan's travel to "the guildhall" dropped
+    # here, because the words say "guild hall" and this read the words.
+    read_to = {getattr(places_mod.find(known, str(a.get("place") or "")), "id", None)
+               for a in (reading or {}).get("actions") or []
+               if isinstance(a, dict) and a.get("act") == "go" and a.get("place")
+               and not a.get("within_place")} - {None}
     dropped: list[str] = []
     out = []
     for r in raw_intents:
@@ -5219,6 +5232,9 @@ def keep_movement_in_the_scene(raw_intents, player_text: str, scene, known=(),
         params = (r.get("params") or {}) if isinstance(r, dict) else {}
         if op == "travel":
             where = str(params.get("place") or "")
+            if where and getattr(places_mod.find(known, where), "id", None) in read_to:
+                out.append(r)
+                continue
             # A travel with nowhere in it is the schema's insistence on one for a
             # sentence that only crosses the room; it goes too. And a travel to a place
             # the town has stands only when the words name it: measured on the merged

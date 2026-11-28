@@ -241,6 +241,6 @@ def test_asking_for_paid_work_is_the_job_not_a_favour_roll():
     rows = acts_to_ops.table(frame, s)
     assert any(i["op"] == "check" for r in rows for i in r.intents), "the roll was built"
     acts_to_ops.jobs_spoken(rows, frame, s, ask=lambda *a: {
-        "answer": "asks about the work", "work": "not said", "job": "not said"})
+        "answer": "asks about the work or what it pays", "work": "not said", "job": "not said"})
     ops = [i["op"] for r in rows for i in r.intents]
     assert ops == ["job"], ops

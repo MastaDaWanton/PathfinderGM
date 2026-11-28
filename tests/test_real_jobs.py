@@ -388,7 +388,7 @@ def test_asking_for_more_pay_in_words_is_the_make_request_roll(worlds):
          "says": "that's too little for a sword arm", "act": "talk"}]}
 
     def ask(span, who, titles):
-        return {"answer": "asks for more pay", "work": "not said", "job": "not said"}
+        return {"answer": "haggles for more than offered", "work": "not said", "job": "not said"}
 
     rows = acts_to_ops.table(frame, s, places=e.places())
     acts_to_ops.jobs_spoken(rows, frame, s, ask=ask)

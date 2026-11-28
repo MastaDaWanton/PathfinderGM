@@ -82,6 +82,9 @@ class TurnPlan:
     # resolved: {"text", "code", "fix"} (docs/fix-interfaces.md §2.6). The view answers
     # it as a 422 — no beat, no clock, no NPC turn. None on every other turn.
     refusal: dict | None = None
+    # The question a held turn asks in the story instead (`acts_to_ops.offered`): the
+    # view writes it as the GM's line and runs nothing. "" on every other turn.
+    asked: str = ""
 
     @property
     def seconds(self) -> float:
@@ -424,13 +427,34 @@ class GMAgent:
             read_ok.setdefault("dropped", []).append(f"stealth {span!r}: a way to go")
         # A look over a seller's wares is a browse, the counter's to open (`interpret.
         # browsed`, playtest 2026-11-17b #29).
+        # And in a settlement, a search for something to buy (playtest 2026-11-27 P57/P59).
+        from rules import places as places_mod
+
+        in_town = places_mod.setting_of(str(getattr(self.engine.scene, "at", "") or "")) == "in"
         for span in interpret.browsed(
-                read_ok, ask=interpret.confirm_browse if interpret.ENABLED else None):
+                read_ok, ask=interpret.confirm_browse if interpret.ENABLED else None,
+                in_town=in_town):
             read_ok.setdefault("dropped", []).append(f"look {span!r}: a browse, the counter's")
         # The act→op table (gm/acts_to_ops.py): one row per action of the reading.
         self.rows = acts_to_ops.table(read_ok, self.engine.scene,
                                       places=self.engine.places(), sentence=player_input,
                                       recent=getattr(self, "recent", ()))
+        # A walk to a kind of place this settlement lacks, with one that serves for it:
+        # the turn is held and the question asked, before any other model call (owner
+        # ruling 2026-11-28, card 1; `acts_to_ops.offered`). The answer is the next
+        # line's (`play/views._offer_answered`).
+        held = acts_to_ops.offered(self.rows)
+        if held:
+            self.engine.scene.offered = {"asked": held["asked"], "place": held["place"],
+                                         "sentence": player_input}
+            if read_ok is not None:
+                read_ok["table"] = [r.record() for r in self.rows]
+            return TurnPlan(
+                narration=held["question"],
+                intents=self.engine.validate([{"op": "narrate_only",
+                                               "because": "the walk is asked about first"}]),
+                suggestions=[f"Yes, I go to {held['place']}.", "No."],
+                repairs=[f"asked first: {held['question']}"], asked=held["question"])
         # The things a deed handles that nothing records ("light the lamp"), settled
         # before the plan: ledgered, or the row carries the printed answer
         # (gm/scenery.py `handled`, `acts_to_ops.things_not_here`). Off with the reader.
@@ -1053,7 +1077,7 @@ class GMAgent:
                 raw = judgement.keep_movement_in_the_scene(
                     raw, player_input, self.engine.scene,
                     known=tuple(self.engine.places()) + tuple(self.engine.open_ground()),
-                    notes=own_words)
+                    notes=own_words, reading=read_ok)
                 # A departure that names the room the party is in is asked again with
                 # the rooms that would have worked; raises into the correction path.
                 raw = judgement.refuse_leaving_in_place(raw, player_input,
@@ -1066,7 +1090,30 @@ class GMAgent:
                                                    reading=reading)
                 # After travel, load-bearing: "go to the forest and forage" must move
                 # first or the forage rolls the old ground's tables.
-                raw = judgement.inject_forage(raw, player_input, self.engine.scene)
+                # Not where the reading overruled it, as its twin below: playtest
+                # 2026-11-27 P59, "search for a stall that sells food" was overruled
+                # `forage` and this put it back — refused in the market, on her page. And
+                # a reading with no `gather` in it said otherwise too (`_OP_NEEDS`): live on
+                # fix/pt-intent, "search the stalls for breakfast", read as shopping, was
+                # never a detector's to overrule and this still added the forage. A search
+                # out of town still forages ("search the hillside for herbs").
+                gathers = ("gather",) if in_town else ("gather", "search")
+                if "forage" not in ((read_ok or {}).get("overruled") or ()) and (
+                        read_ok is None or any(a.get("act") in gathers
+                                               for a in read_ok.get("actions") or [])):
+                    raw = judgement.inject_forage(raw, player_input, self.engine.scene)
+                else:
+                    # And the plan's own forage goes the same way: live on this branch,
+                    # "search for a stall that sells food" read as shopping, the forage
+                    # overruled, and the planner wrote one anyway ("the forage does not
+                    # happen" on the page beside the walk to the market).
+                    kept = [r for r in raw if not (isinstance(r, dict)
+                                                   and str(r.get("op", "")).lower()
+                                                   == "forage")]
+                    if len(kept) != len(raw):
+                        own_words.append("the plan's forage dropped: the reading has none")
+                        raw = kept or [{"op": "narrate_only",
+                                        "because": "no forage the words declared"}]
                 # Not where the reading overruled it: live 2026-11-20, "I search the woods
                 # for my lost silver locket" had the prospect overruled (the "silver" of
                 # the locket is an ore word to `_GATHERS_ORE`), and this put it back — an
@@ -1201,8 +1248,9 @@ class GMAgent:
                     getattr(self, "attachments", ()))
                 # A deed in the player's line that ends the talk takes their leave first,
                 # in its place in the line (ruling 2026-10-17, docs/conversation.md).
-                raw = judgement.leave_before_leaving(raw, player_input, self.engine.scene,
-                                                     read_ok, notes=own_words)
+                raw = judgement.leave_before_leaving(
+                    raw, player_input, self.engine.scene, read_ok, notes=own_words,
+                    walked_off=any(r.act == "go" and r.nowhere for r in self.rows))
                 # And no placeholder reaches validation with nobody behind it: bound to
                 # the one person meant, or its slot emptied, or its op dropped — never
                 # five refusals and a narrated nothing (2026-10-16, `settle_placeholders`).

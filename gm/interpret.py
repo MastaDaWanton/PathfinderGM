@@ -2426,8 +2426,15 @@ def confirm_take_up(span: str, giver: str, matter: str, *,
 # answer, the work named (the table's own three words), and which of the jobs put to them
 # an agreement is to (their titles, the engine's, as the enum). Demonstrations written for
 # this, in no world's words; none is a probed line.
-JOB_ANSWERS = ("says what work they can do", "asks about the work", "agrees to the job",
-               "turns it down", "asks for more pay", "something else")
+# Asking, requesting and haggling are three acts (playtest 2026-11-27 P73): "Ask about the
+# pay." came back "asks for more pay" — the answer sharing its word "pay" — and a Diplomacy
+# request she had never made failed by one. Asking what work pays is a question the offer
+# answers, free and unrolled (CRB Diplomacy: a request is asking somebody to DO something);
+# only wanting more than offered is the haggle that rolls. The two answers are worded apart.
+JOB_ANSWERS = ("says what work they can do", "asks about the work or what it pays",
+               "agrees to the job", "turns it down", "haggles for more than offered",
+               "something else")
+ASKS_ABOUT, HAGGLES = JOB_ANSWERS[1], JOB_ANSWERS[4]
 WORK_SAID = ("carry", "count", "fight", "not said")
 NOT_SAID = "not said"
 
@@ -2437,14 +2444,21 @@ _JOB_DEMOS = [
     ("say \"I can haul sacks all day\"", "the foreman", [],
      "says what work they can do", "carry", NOT_SAID),
     ("ask the foreman what the job pays and where it goes", "the foreman",
-     ["Drive cattle to the ford"], "asks about the work", NOT_SAID, NOT_SAID),
+     ["Drive cattle to the ford"], "asks about the work or what it pays", NOT_SAID,
+     NOT_SAID),
+    ("Ask about the wages.", "the drover", ["Drive cattle to the ford"],
+     "asks about the work or what it pays", NOT_SAID, NOT_SAID),
+    ("say \"How much does it pay a day?\"", "the reeve", ["Clear the north field"],
+     "asks about the work or what it pays", NOT_SAID, NOT_SAID),
     ("tell her I'll take the cattle drive", "the drover",
      ["Drive cattle to the ford", "A week mending fences"], "agrees to the job", NOT_SAID,
      "Drive cattle to the ford"),
     ("say \"Done. Put my name down.\"", "the foreman", ["A week mending fences"],
      "agrees to the job", NOT_SAID, "A week mending fences"),
     ("tell him that's too little for a sword arm, I want more", "the reeve",
-     ["Clear the north field"], "asks for more pay", NOT_SAID, NOT_SAID),
+     ["Clear the north field"], "haggles for more than offered", NOT_SAID, NOT_SAID),
+    ("ask her to pay two silver a day instead", "the drover", ["Drive cattle to the ford"],
+     "haggles for more than offered", NOT_SAID, NOT_SAID),
     ("tell the drover I'd rather not", "the drover", ["Drive cattle to the ford"],
      "turns it down", NOT_SAID, "Drive cattle to the ford"),
     ("ask the foreman where the privy is", "the foreman", ["A week mending fences"],
@@ -2467,9 +2481,10 @@ def job_messages(span: str, employer: str, jobs) -> list[dict]:
     system = ("In a role-playing game, somebody is hiring, and the player's character speaks "
               "to them. Answer from the words alone: what the words do about the work — say "
               "what work the character can do (and which: carry, count, or fight — guarding "
-              "and swordwork are fight), ask about it, agree to a job (and which of the jobs "
-              "put to them), turn it down (or give up one already taken), ask for more "
-              "pay, or something else. Only the character's own words or deed agree to "
+              "and swordwork are fight), ask about it (what it is, where, or what it pays "
+              "— a question, not a demand), agree to a job (and which of the jobs put to "
+              "them), turn it down (or give up one already taken), haggle for more than "
+              "the pay offered, or something else. Only the character's own words or deed agree to "
               "a job; what the hirer is doing is something else.")
     out = [{"role": "system", "content": system}]
     for said, who, titles, answer, work, job in _JOB_DEMOS:
@@ -2596,6 +2611,56 @@ def _closed(messages: list[dict], answers, model: str | None = None) -> str:
     return got if got in answers else ""
 
 
+# Whether the player's line answers the walk the last turn asked about (`views.
+# _offer_answered`; owner ruling 2026-11-28, card 1: "Vormoor has no tavern. Go to the inn
+# instead?"). Only ever asked on the line right after that question. Demonstrations written
+# for this, in no world's words.
+OFFER_ANSWERS = ("takes it", "turns it down", "something else")
+_OFFER_DEMOS = [
+    ("Go to the granary instead of the barn?", "yes", "takes it"),
+    ("Go to the granary instead of the barn?", "Sure, lead on.", "takes it"),
+    ("Go to the shrine instead of the temple?", "Fine, the shrine it is.", "takes it"),
+    ("Go to the shrine instead of the temple?", "I head over there then.", "takes it"),
+    ("Go to the granary instead of the barn?", "No, never mind.", "turns it down"),
+    ("Go to the shrine instead of the temple?", "No. I'll stay here and wait.",
+     "turns it down"),
+    ("Go to the granary instead of the barn?", "I ask the miller where the barn went.",
+     "something else"),
+    ("Go to the shrine instead of the temple?", "I draw my sword and look around.",
+     "something else"),
+]
+
+
+def confirm_offer(said: str, question: str, *, model: str | None = None) -> str:
+    """One of `OFFER_ANSWERS` for the player's reply to the GM's question; "" on a failed
+    call (the offer lapses and the line runs as said)."""
+    system = ("In a role-playing game the GM has just asked the player a yes-or-no "
+              "question about going somewhere. Answer from the player's reply alone: does "
+              "it take the offer (yes, agreeing to go there), turn it down, or say or do "
+              "something else?")
+    messages = [{"role": "system", "content": system}]
+    for q, reply, answer in _OFFER_DEMOS:
+        messages.append({"role": "user", "content": f"The GM asked: {q}\nThe reply: {reply}"})
+        messages.append({"role": "assistant", "content": json.dumps({"answer": answer})})
+    messages.append({"role": "user", "content": f"The GM asked: {question}\nThe reply: {said}"})
+    return _closed(messages, OFFER_ANSWERS, model)
+
+
+def offer_taken(offer: dict) -> str:
+    """The held line with the place that serves put in for the one asked for: "go to the
+    tavern for a drink" → "go to the inn for a drink". The reader's own place words are
+    swapped, never the player's English read; where they are not in the line as written,
+    the walk alone ("I go to the inn.")."""
+    line = str(offer.get("sentence") or "")
+    asked = str(offer.get("asked") or "")
+    place = str(offer.get("place") or "")
+    if not place:
+        return line
+    if not asked or asked.lower() not in line.lower():
+        return f"I go to {place}."
+    return re.sub(re.escape(asked), lambda _m: place, line, flags=re.I)
+
+
 # What a guard order is over (`acts_to_ops.orders_spoken`), asked only once the company
 # question said the words set somebody to guard: the engine's closed `hirelings.GUARDS`.
 # Demonstrations written for this, in no world's words; none is a probed line.
@@ -2668,22 +2733,35 @@ _BOUT_DEMOS = [
 # 2026-11-18 (fix/hire-arena-shops) and playtest 2026-11-17b #29: "look over what potions they
 # have for sale" came back `look` both times, beside the `buy` gloss that names browsing, so
 # no counter opened. Demonstrations written for this, in no world's words.
-BROWSE_ANSWERS = {"looks over goods for sale": "browse", "something else": ""}
+BROWSE_ANSWERS = {"looks over or for goods to buy": "browse", "something else": ""}
+# And a `search` in a settlement for something one buys (playtest 2026-11-27 P57/P59): "go
+# outside to search the stalls for breakfast" and "search for a stall that sells food" were
+# read `search`, built as Perception of where she stood ("searches the well for breakfast"),
+# and the second was put to forage too. Looking for a seller is shopping. The food and
+# water sought in the wild stay forage and fend: those demonstrations say so.
 _BROWSE_DEMOS = [
-    ("look over what knives the cutler has for sale", "looks over goods for sale"),
-    ("see what the chandler has on his shelves", "looks over goods for sale"),
-    ("browse the bookseller's stock", "looks over goods for sale"),
+    ("look over what knives the cutler has for sale", "looks over or for goods to buy"),
+    ("see what the chandler has on his shelves", "looks over or for goods to buy"),
+    ("browse the bookseller's stock", "looks over or for goods to buy"),
+    ("search the stalls for something to eat", "looks over or for goods to buy"),
+    ("look for a stall that sells rope", "looks over or for goods to buy"),
+    ("find somewhere to buy a hot meal", "looks over or for goods to buy"),
     ("look at the stranger's face", "something else"),
     ("look around the room", "something else"),
     ("examine the sword on my belt", "something else"),
+    ("search the cellar for the missing key", "something else"),
+    ("search the hedgerows for berries to eat", "something else"),
 ]
 
 
 def confirm_browse(span: str, *, model: str | None = None) -> str:
-    """"browse" when the words look over what a seller has for sale, else ""."""
-    system = ("In a role-playing game the character looks at something. Answer from the "
-              "words alone: is the character looking over what a seller has for sale "
-              "(their wares, stock, shelves, goods), or something else?")
+    """"browse" when the words look over, or look for, what a seller has to sell, else
+    ""."""
+    system = ("In a role-playing game the character looks at or for something. Answer "
+              "from the words alone: is the character looking over what a seller has for "
+              "sale (their wares, stock, shelves, goods), or looking for a seller or "
+              "something to buy, or something else? Picking or gathering what grows wild "
+              "is something else.")
     messages = [{"role": "system", "content": system}]
     for said, answer in _BROWSE_DEMOS:
         messages.append({"role": "user", "content": f"The words: {said}"})
@@ -2692,19 +2770,39 @@ def confirm_browse(span: str, *, model: str | None = None) -> str:
     return BROWSE_ANSWERS.get(_closed(messages, tuple(BROWSE_ANSWERS), model), "")
 
 
-def browsed(frame: dict | None, ask=None) -> list[str]:
+def browsed(frame: dict | None, ask=None, in_town: bool = False) -> list[str]:
     """Turn, in place, each acting `look` with an object that the closed question says is
     looking over goods for sale into the `buy` it is, so the counter opens with what was
-    asked to see (`judgement.purchase_sought` reads this same dict). Returns the spans.
-    `ask` None (the suite, the reader off) changes nothing."""
+    asked to see (`judgement.purchase_sought` reads this same dict). In a settlement
+    (`in_town`) a `search` is asked too: looking for a stall or for food to buy is shopping
+    (playtest 2026-11-27 P57/P59), and its `place` stays for the walk there. Returns the
+    spans. `ask` None (the suite, the reader off) changes nothing."""
     if ask is None or not frame or frame.get("error"):
         return []
+    acts = ("look", "search") if in_town else ("look",)
     out = []
+    actions: list[dict] = []
     for a in frame.get("actions") or []:
-        if a.get("act") == "look" and a.get("object") and acting(a) and a.get("span") \
+        if a.get("act") in acts and a.get("object") and acting(a) and a.get("span") \
                 and ask(a["span"]) == "browse":
-            a["act"], a["was"] = "buy", "look"
+            a["was"] = a["act"]
+            a["act"] = "buy"
+            # The counter is the market's pick from the words (`market.counter_for_want`,
+            # the general store when none is named), so the object stays as said.
+            for k in ("where", "seeking", "take"):
+                a.pop(k, None)
+            # Where the shopping is done is walked to first, by the go every walk takes
+            # (its place words, its ask-first): "search the stalls for breakfast" from
+            # the inn is a walk to the market and the counter there.
+            place = " ".join(str(a.pop("place", "") or "").split())
+            if place and not any(b.get("act") == "go" and str(b.get("place") or "").lower()
+                                 == place.lower() for b in actions):
+                actions.append({"span": a["span"], "place": place, "act": "go",
+                                "was": a["was"]})
             out.append(a["span"])
+        actions.append(a)
+    if out:
+        frame["actions"] = actions
     return out
 
 
