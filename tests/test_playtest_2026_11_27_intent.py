@@ -297,24 +297,38 @@ def test_out_of_town_a_search_is_never_asked_as_shopping():
     assert asked == [] and frame["actions"][0]["act"] == "search"
 
 
-def test_forage_is_not_put_back_where_the_reading_overruled_it():
+class _Reply:
+    """The planner's reply, stubbed: no model is called."""
+
+    def __init__(self, plan):
+        self.text = json.dumps({"narration": "", "intents": plan})
+        self.seconds, self.model = 0.0, "stub"
+        self.prompt_tokens = self.reply_tokens = 0
+        self.done_reason = "stop"
+
+    def json(self):
+        return json.loads(self.text)
+
+
+@pytest.mark.parametrize("overruled", [["forage"], []])
+def test_no_forage_stands_on_a_reading_without_one_in_town(monkeypatch, overruled):
     """P59: `overruled: ["forage"]`, and `inject_forage` (gm/agent.py) still ran — "No
-    foraging happens. You are with the challenger…" on her page. Its twin
-    `inject_prospect` had the guard since 2026-11-20; this one is held to the same."""
-    import inspect
-
+    foraging happens. You are with the challenger…" on her page. Live on this branch the
+    same line, read as shopping, overruled nothing and the planner wrote a forage anyway.
+    In town, a reading with no `gather` keeps no forage, the plan's or the injector's."""
     from gm import agent as agent_mod
+    from gm.agent import GMAgent
 
-    src = inspect.getsource(agent_mod.GMAgent.plan_turn)
-    at = src.index("judgement.inject_forage(")
-    before = src[at - 900:at]
-    assert '"forage" not in ((read_ok or {}).get("overruled") or ())' in before
-    # And a reading with no gather in it, in town, puts none back: live on this branch,
-    # "search the stalls for breakfast" read as shopping still drew a refused forage.
-    assert 'gathers = ("gather",) if in_town' in before
-    # And the planner's own forage on such a turn is dropped (live: it wrote one anyway).
-    after = src[at:at + 900]
-    assert "the plan's forage dropped: the reading has none" in after
+    s, e = _vormoor()
+    said = "I search for a stall that sells food."
+    interpret.remember(said, {"question": False, "claims": [], "overruled": overruled,
+                              "actions": [{"act": "buy", "object": "a stall that sells food",
+                                           "span": "search for a stall that sells food",
+                                           "was": "search"}]})
+    plan = [{"op": "forage", "actor": "pc", "params": {}, "because": "looking for food"}]
+    monkeypatch.setattr(agent_mod.client, "chat", lambda *a, **k: _Reply(plan))
+    got = GMAgent(WORLD, e).plan_turn(said, history=[])
+    assert "forage" not in [i.op for i in got.intents]
 
 
 # --- L: ask, request, haggle -----------------------------------------------------------------
