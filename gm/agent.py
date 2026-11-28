@@ -2248,6 +2248,32 @@ class GMAgent:
                 if said and said != "none":
                     names |= {said, said.title(), said[:1].upper() + said[1:]}
         names |= self._engine_place_names()
+        # Peoples and races in the plural too: "Orc" was known and "the two Orcs" was
+        # un-named into "the two the stranger" (owner 2026-11-28). Every kind of person —
+        # the world's peoples, the races present, the rulebook's races — is a word, never
+        # somebody, in any number.
+        kinds = {a.heritage for a in self.engine.scene.actors.values() if a.heritage}
+        kinds |= {str(a.race).title() for a in self.engine.scene.actors.values() if a.race}
+        try:
+            from rules import names as names_mod
+
+            kinds |= set(names_mod.peoples(self.world).values())
+        except Exception:  # noqa: BLE001 - no world is no world peoples, never a lost turn
+            pass
+        try:
+            from rules import races as races_mod
+
+            kinds |= {str(d.get("name") or k).title()
+                      for k, d in races_mod.all_races().items()}
+        except Exception:  # noqa: BLE001
+            pass
+        for kind in {k for k in kinds if k}:
+            names.add(kind)
+            names |= narration_mod.plurals(kind)
+            # "Half-Elves": the plural goes on the last part of a hyphenated people.
+            if "-" in kind:
+                head, _, tail = kind.rpartition("-")
+                names |= {f"{head}-{p}" for p in narration_mod.plurals(tail)}
         # The rules' own words: the six abilities and the skills ("Charisma" was un-named
         # in frag's game, #8).
         from rules import tables
@@ -2265,6 +2291,55 @@ class GMAgent:
         except Exception:  # noqa: BLE001 - no coin table is no coin names, never a lost turn
             pass
         return {n for n in names if n}
+
+    def _described(self, ref: str) -> str:
+        """How the page names somebody in the scene when the narrator gave them a name the
+        world does not know: their own name if the player knows it, else their description
+        with their people in it — "the orc commoner", never a placeholder (owner
+        2026-11-28)."""
+        actor = self.engine.scene.actors.get(ref)
+        if actor is None or actor.is_pc:
+            return ""
+        name = " ".join(str(actor.name or "").split())
+        if not name:
+            return ""
+        if name[:1].isupper() and not re.match(r"(?i)(?:the|a|an)\s", name):
+            return name                     # a proper name the player already knows
+        body = re.sub(r"(?i)^(?:the|a|an)\s+", "", name)
+        people = str(getattr(actor, "heritage", "") or "").strip()
+        if people and people.lower() not in body.lower():
+            body = f"{people.lower()} {body}"
+        return f"the {body}"
+
+    def _whose_name(self, text: str):
+        """`unname_strangers`' `who`: the scene ref a flagged name belongs to.
+
+        The prose call's own speaker tags first, free: a name standing in the attribution of
+        a line whose `<say who=…>` named a person IS that person ("'Back off,' Varl
+        growls" with who=c5). Only an untagged name costs one closed question, offered the
+        scene's own people (`interpret.whose_name`)."""
+        from . import interpret, speech as speech_mod
+
+        scene = self.engine.scene
+        people = {ref: self._described(ref) for ref, a in scene.actors.items()
+                  if not a.is_pc and not getattr(a, "dead", False)}
+        people = {r: lab for r, lab in people.items() if lab}
+        quotes = speech_mod.spans(text)
+
+        def who(name: str, sentence: str) -> str:
+            for a, b in quotes:
+                rec = speech_mod.speaker(self.last_said, text[a + 1:b - 1])
+                ref = (rec or {}).get("who", "")
+                if ref not in people:
+                    continue
+                # The attribution: the words just outside the line, up to its sentence end.
+                after = re.split(r"[.!?]", text[b:b + 80])[0]
+                before = re.split(r"[.!?\"“”]", text[max(0, a - 80):a])[-1]
+                if re.search(rf"\b{re.escape(name)}\b", after + " " + before):
+                    return ref
+            return interpret.whose_name(name, sentence, people)
+
+        return who
 
     def _engine_place_names(self) -> set[str]:
         """The places the engine itself made or offers, by name.
@@ -2835,7 +2910,8 @@ class GMAgent:
         if drifted:
             repairs.append(f"the word they were booked under: {', '.join(drifted)}")
         known = self._known_names() | extra
-        text, unnamed = narration_mod.unname_strangers(text, known)
+        text, unnamed = narration_mod.unname_strangers(
+            text, known, who=self._whose_name(text), describe=self._described)
         if unnamed:
             repairs.append(f"people from nowhere: un-named {', '.join(unnamed)}")
         if narration_mod.narrator_in_first_person(text):

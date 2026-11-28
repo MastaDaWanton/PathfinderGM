@@ -1164,7 +1164,7 @@ def stage(engine, doc: dict, *, story_seed: int, bound: list[dict] | None = None
 
     lead = doc.get("lead") or {}
     row = _lead_person(engine, doc, bound or [], rng_for(story_seed, "lead"))
-    label = " ".join(str(lead.get("label") or "the stranger").split())
+    label = " ".join(str(lead.get("label") or "the newcomer").split())
     who = _stand_up(engine, doc, label, lead.get("words"), zone="near", row=row,
                     look=str(lead.get("look") or ""))
     _load_up(who, lead.get("carries"), rng_for(story_seed, "carries"))

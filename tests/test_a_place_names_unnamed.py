@@ -30,6 +30,15 @@ VEIL = ("The woodsmoke and the heavy, sweet musk of bodies huddled together in t
         "structure of lashed-together beams, sits tucked away from the main roads.")
 
 
+
+def _as(**people):
+    """`unname_strangers`' who/describe for a test: each name to a ref described as given;
+    any other name is somebody not here."""
+    refs = {name: f"c{i}" for i, name in enumerate(people, 2)}
+    labels = {f"c{i}": label for i, label in enumerate(people.values(), 2)}
+    return {"who": lambda name, sentence: refs.get(name, "absent"),
+            "describe": lambda ref: labels.get(ref, "")}
+
 def test_the_velvet_veil_keeps_its_name_even_unknown():
     """With nothing known, "Velvet" is invented by the detector's lights; inside the
     capitalised phrase "the Velvet Veil" it is a named place and is left as written."""
@@ -57,12 +66,14 @@ def test_a_name_inside_a_place_phrase_after_a_preposition_is_not_a_person():
 
 
 def test_a_title_and_a_name_are_one_invented_person():
-    """Never "Captain the stranger": the phrase goes whole."""
-    out, _ = narration.unname_strangers("She nods to Captain Vorgath and waits.", set())
-    assert out == "She nods to the stranger and waits."
-    # A sentence's first word is capitalised whatever it is, and is not part of a name.
-    out, _ = narration.unname_strangers("Rain falls. Yesterday Vorgath came by.", set())
-    assert "Yesterday" in out and "Vorgath" not in out
+    """Never "Captain the dock guard": the phrase goes whole, and the person it is
+    attached to is described (owner 2026-11-28: no placeholder words)."""
+    out, _ = narration.unname_strangers("She nods to Captain Vorgath and waits.", set(),
+                                        **_as(**{"Captain Vorgath": "the dock guard"}))
+    assert out == "She nods to the dock guard and waits."
+    # Somebody not here: there is nobody to describe, so their sentence goes.
+    out, _ = narration.unname_strangers("Rain falls. Later Vorgath came by.", set())
+    assert out == "Rain falls."
 
 
 def test_known_names_include_the_engines_own_places():

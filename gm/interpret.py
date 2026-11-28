@@ -2841,6 +2841,52 @@ _BRAWL_DEMOS = [
 ]
 
 
+# Who a name the world does not know belongs to (`narration.unname_strangers`). Owner
+# 2026-11-28: the un-namer used to paste "the stranger" over every unknown capitalised word
+# — "The two the stranger trade heavy blows" — and the owner ruled the placeholder gone:
+# a name attached to somebody in the scene becomes that person's own description, and a
+# place or a thing is left alone. The people offered are the scene's own (ref: label);
+# the model picks, code does the editing. Demonstrations written for this, in no world's
+# words.
+_NAME_THING = "a place, thing or group"
+_NAME_ABSENT = "someone not listed"
+_WHOSE_DEMOS = [
+    ({"c3": "the caravan guard", "c4": "the fishwife"},
+     "Brannoc", "Brannoc spits into the dust and squares up to the fishwife.", "c3"),
+    ({"c2": "the innkeeper"}, "Hollowmere",
+     "The innkeeper sets down a mug of Hollowmere ale.", _NAME_THING),
+    ({"c2": "the innkeeper"}, "Teska",
+     "\"Teska owes me money,\" the innkeeper mutters, \"and she left for the coast.\"",
+     _NAME_ABSENT),
+    ({"c5": "the commoner", "c6": "the second commoner"}, "Varl",
+     "The second commoner reels back as Varl lands a punch to his jaw.", "c5"),
+]
+
+
+def whose_name(name: str, sentence: str, people: dict[str, str], *,
+               model: str | None = None) -> str:
+    """The scene ref `name` stands for in `sentence`, "thing" for a place, object, group or
+    kind, "absent" for a person not among `people`, or "" when the question fails."""
+    labels = {f"{ref}: {label}": ref for ref, label in people.items()}
+    answers = {**labels, _NAME_THING: "thing", _NAME_ABSENT: "absent"}
+    system = ("A passage of a story uses a name. Say who or what the name stands for: one "
+              "of the people listed, a place or thing (or a group or kind of people), or a "
+              "person who is not one of the people listed. Judge from the sentence: who "
+              "does what the name does?")
+    messages = [{"role": "system", "content": system}]
+    for demo_people, demo_name, demo_sentence, demo_answer in _WHOSE_DEMOS:
+        listed = "; ".join(f"{r}: {lab}" for r, lab in demo_people.items())
+        messages.append({"role": "user", "content":
+                         f"People: {listed}\nName: {demo_name}\nSentence: {demo_sentence}"})
+        answer = (f"{demo_answer}: {demo_people[demo_answer]}"
+                  if demo_answer in demo_people else demo_answer)
+        messages.append({"role": "assistant", "content": json.dumps({"answer": answer})})
+    listed = "; ".join(labels) or "(nobody)"
+    messages.append({"role": "user", "content":
+                     f"People: {listed}\nName: {name}\nSentence: {sentence}"})
+    return answers.get(_closed(messages, tuple(answers), model), "")
+
+
 def confirm_brawl(span: str, *, model: str | None = None) -> str:
     """"winner" when the words ask to fight the winner of the brawl in front of the
     character, "part" when they try to break it up, else ""."""

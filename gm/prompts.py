@@ -56,7 +56,9 @@ def _definite(name: str) -> str:
     """"bear" reads as "the bear" in prose; a proper name is already itself."""
     name = (name or "").strip()
     if not name:
-        return "the stranger"
+        # Owner 2026-11-28: never "the stranger" on the page. A foe with no name yet is
+        # the foe; the 2026-09-08 "the Old the stranger cellar" came from this fallback.
+        return "your foe"
     if name[0].isupper() or name.lower().startswith("the "):
         return name
     # A descriptor the introduce op wrote with its article ("a young drover") is "the
