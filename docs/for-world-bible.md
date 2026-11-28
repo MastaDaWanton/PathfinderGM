@@ -1802,3 +1802,24 @@ repeats it changes with it.
 
 No `facts.Appearance` value is shared by more than 2% of an export's characters, and on
 Aurvantis's 256 characters at least 200 distinct values appear.
+
+## 38. Which nation each conflict is in, as an id
+
+*Asked 2026-11-28 (fix/pt-schemes; docs/research/2026-11-28-pt-schemes.md). Optional: without
+it a scheme's patron is the conflict whose `holds` is exactly the town's nation name, else
+the world's first conflict.*
+
+Playtest 2026-11-27: A Small Favour's patron was "a faction within Ashgate Reach", the first
+row of `play.conflicts`, in a murder in Vormoor and another in Branford, neither of them in
+Ashgate Reach. Aurvantis's `holds` is the nation's name, so all 64 towns now find their own
+conflict. Pangrella's `holds` is prose ("controls several key workshops and shipyards in
+Kaldrimia, Vedrazhia, and Elyrielle…"), so none of its 12 towns can, and guessing places
+out of that sentence would be reading English.
+
+**Shape.** Each `play.conflicts[]` row gains `held_in: [entity id, …]`, the nations or
+settlements where the faction acts, and optionally `unwelcome_in: [entity id, …]`.
+
+### Done when
+
+Every conflict row carries `held_in` with at least one id that resolves to a NATION or
+SETTLEMENT in the export, on all three fixture worlds.

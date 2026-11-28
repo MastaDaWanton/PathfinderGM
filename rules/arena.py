@@ -129,9 +129,34 @@ def pit_house(scene, world=None):
     pc = scene.pc()
     up = [a for r, a in scene.actors.items()
           if (pc is None or r != pc.ref) and scene.conscious(r)]
-    kind = keepers.kind_of(at, founded)
-    if any(kind == w or kind.endswith(" " + w) for w in PIT_PLACES):
+    if _pit_kind(at, founded):
         keeper = keepers.keeper_in(scene, at)
         if keeper is not None and keeper.ref in {a.ref for a in up}:
             return keeper
     return next((a for a in up if _takes_bets(scene, world, a)), None)
+
+
+def _pit_kind(place: str, founded=()) -> bool:
+    from . import keepers
+
+    kind = keepers.kind_of(place, founded)
+    return any(kind == w or kind.endswith(" " + w) for w in PIT_PLACES)
+
+
+def bout_place(scene, actor, world=None) -> str:
+    """The place where `actor` stages bouts, or "": the one question a promise of a fight
+    asks before it is kept (rules/promises.py). The master of an arena, the keeper of a
+    tavern or inn, or a bookmaker where they stand (owner card 8, `pit_house`), so a
+    promise of a fight is keepable exactly where a bout can be had: her bookmaker's "I can
+    certainly find you an opponent" (playtest 2026-11-27) is one now."""
+    from . import keepers
+
+    founded = getattr(scene, "founded", ()) or ()
+    wid = str(getattr(actor, "world_entity_id", "") or "")
+    if keepers.is_keeper(wid) and not keepers.counter_of(wid):
+        place = keepers.place_of(wid)
+        if keepers.kind_of(place, founded) == KIND or _pit_kind(place, founded):
+            return place
+    if _takes_bets(scene, world, actor):
+        return str(getattr(actor, "at", "") or getattr(scene, "at", "") or "")
+    return ""

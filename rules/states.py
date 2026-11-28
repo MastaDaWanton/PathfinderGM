@@ -221,6 +221,12 @@ IN_A_BOUT = "bond.in-a-bout"
 # op reads to set up "I'll fight the winner" (playtest 2026-11-27, class H).
 BRAWLING = "bond.brawling"
 WON_A_BRAWL = "bond.won-a-brawl"
+# Somebody who has promised the player something the engine keeps (rules/promises.py): who
+# it is for, what about, the place, the settlement and the minute ride in the payload.
+# Granted by `promises.promise` once the reply that says it stands; lifted when they come
+# to find the player, or a day after the minute with the player elsewhere (playtest
+# 2026-11-27, class I: "I can certainly find you an opponent" with nothing behind it).
+PROMISED = "bond.promised"
 # A toll-keeper met on the way (rules/ontheway.py) who has not been paid: the price in
 # copper and the place the party came from ride in the payload. Granted and lifted by the
 # engine alone (`Engine._ask_toll`, `Engine._pay_toll`).

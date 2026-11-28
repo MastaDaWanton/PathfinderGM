@@ -1003,9 +1003,10 @@ def _walks_first(frame, i: int) -> bool:
 
 
 def table(frame: dict | None, scene, *, places=(), sentence: str = "",
-          recent=()) -> list[Row]:
+          recent=(), engine=None) -> list[Row]:
     """The rows the reading makes, one per action, in the order the words do them.
-    `recent` is the last few beats, asked only for which carried thing "it" is."""
+    `recent` is the last few beats, asked only for which carried thing "it" is. `engine`,
+    when given, finds the person a `seek` asks after (`_ask_after`)."""
     from . import interpret
 
     rows: list[Row] = []
@@ -1182,6 +1183,8 @@ def table(frame: dict | None, scene, *, places=(), sentence: str = "",
                        else person(scene, said))
                 if ref:
                     _home_together(row, ref, scene, pc)
+            if act == "seek" and not a.get("here") and pc is not None:
+                _ask_after(row, a, scene, pc, engine)
             if act in ("go", "seek") and a.get("object") and pc is not None:
                 _carry(row, frame, i, scene, pc, recent)
                 coming += [str(t["params"]["item"]) for t in row.intents]
@@ -1731,7 +1734,9 @@ def _challenge(row: Row, a: dict, scene, pc) -> None:
             and actor is not keepers.keeper_in(scene, str(getattr(scene, "at", "") or "")) \
             and actor is not arena.pit_house(scene):
         return
+    # The house asked is the house that stages it (`Engine._op_bout` reads `target`).
     row.intents.append({"op": "bout", "actor": pc.ref, "params": {},
+                        **({"target": actor.ref} if actor is not None else {}),
                         "because": "the player asks for a bout"})
     row.note = "a bout asked for"
 
@@ -2243,6 +2248,52 @@ def _walk_rides_the_follow(frame: dict | None, scene) -> str:
             a["commit"] = "done"
             a["commit_was"] = "intended"
     return led
+
+
+# Asking after somebody who is not here (owner's list 2026-11-28 #9): a `seek` of a person
+# the engine holds and the player is not standing with is PF1e's gather information, built
+# whole into `ask_after` (`Engine._op_ask_after`). Row 831 of the owner's save: "I ask
+# around for the location of his home or his current location" was read `seek` with no
+# target and "his" inside the place slot; the table built nothing, the plan's invented
+# say was dropped, and the turn was narrate_only. Structure only: the reading's slots,
+# the engine's finder (`Engine.sought`), and the closed pronoun list.
+_SOMEBODY = frozenset({"a", "an", "some", "any", "someone", "somebody", "anyone",
+                       "anybody", "whoever"})
+
+
+def _ask_after(row: Row, a: dict, scene, pc, engine) -> None:
+    """`ask_after` for a seek of a person the engine holds who is not here — never for a
+    stranger of a trade ("a porter": the plan's newcomer), a keeper at their own counter
+    (the counter is a place of the town; the walk is the plan's), or anybody in a fight."""
+    if engine is None or getattr(scene, "in_encounter", False):
+        return
+    said = " ".join(str(a.get("target") or "").split())
+    words = said.lower().split()
+    if words and words[0] in _SOMEBODY:
+        return
+    pronoun = bool(_PRONOUNS & {w.strip(".,;!?") for w in
+                                str(a.get("place") or "").lower().split()})
+    # A seek with a place of its own is a walk there to find them ("I go to the smithy to
+    # find Ruska", `_walks_first`), not hours of asking; only row 831's shape (no target,
+    # the pronoun in the place slot) or a target with no place asks around.
+    if (not said and not pronoun) or (said and a.get("place")):
+        return
+    try:
+        got = engine.sought(said)
+    except Exception:  # noqa: BLE001 — a finder that cannot answer builds nothing
+        import logging
+
+        logging.getLogger(__name__).exception("asking after %r: the finder raised", said)
+        return
+    if isinstance(got, str) or got.get("kind") == "keeper":
+        return
+    body = got.get("body")
+    if body is not None and body.ref in (getattr(scene, "actors", {}) or {}):
+        return
+    row.intents.append({"op": "ask_after", "actor": pc.ref,
+                        "params": {"who": body.ref if body is not None else said},
+                        "because": f"the player asks around after {got['name']}"})
+    row.note = f"asking around after {got['name']}"
 
 
 def _home_together(row: Row, ref: str, scene, pc) -> None:
@@ -3946,6 +3997,10 @@ def apply(raw, rows: list[Row], frame: dict | None, scene, *, notes: list | None
     # beside it was refused as indifferent into "Vyrnys remains unmoved by your words".
     employers = {str(b.get("target") or "") for b in built if b.get("op") == "job"} - {""}
     making = any(b.get("op") == "make" for b in built)
+    # Asking around after somebody (`_ask_after`) is the turn's hours and its informants:
+    # the plan's own newcomer to answer, its wait or its Diplomacy check beside it would
+    # invent the answer the engine just gave, or spend the hours twice.
+    asking_after = any(b.get("op") == "ask_after" for b in built)
     # A grapple broken (`_escape`) is the turn's word on it: the plan's own Escape Artist
     # check, its grapple at the holder or its own escape would roll a second time for the
     # same deed — and the check at a DC the plan chose removed nothing (2026-11-01).
@@ -4021,6 +4076,11 @@ def apply(raw, rows: list[Row], frame: dict | None, scene, *, notes: list | None
             commissioned[str(r.get("target"))].setdefault("params", {})["haggle"] = True
             if notes is not None:
                 notes.append("the plan's haggle folded into the commission's own haggle")
+            continue
+        if asking_after and (op in ("introduce", "advance_time")
+                             or (op == "check" and _skill(r) == "diplomacy")):
+            if notes is not None:
+                notes.append(f"the plan's {op} replaced by the reading's ask after")
             continue
         if op == "job":
             # Never the plan's (`intents.CODE_ONLY_OPS`): a job is offered and taken by the
@@ -4835,7 +4895,15 @@ def bout_spoken(raw, frame: dict | None, scene, *, ask=None, places=(),
             continue
         if notes is not None:
             notes.append("the bout the words asked for, added")
-        return raw + [{"op": "bout", "actor": pc.ref, "params": {},
+        # The house the words were said to, when it is one (`Engine._op_bout`'s `target`).
+        words = " ".join(str(a.get("target") or "").split())
+        here = getattr(scene, "actors", {}) or {}
+        house = here.get(person(scene, words)) if words else None
+        houses = (keepers.keeper_in(scene, str(getattr(scene, "at", "") or "")),
+                  arena.pit_house(scene, world))
+        asked = ({"target": house.ref}
+                 if house is not None and any(house is h for h in houses) else {})
+        return raw + [{"op": "bout", "actor": pc.ref, "params": {}, **asked,
                        "because": "the player asks for a bout"}]
     return raw
 

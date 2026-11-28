@@ -251,3 +251,50 @@ def test_at_a_tavern_its_keeper_is_the_house_before_a_bookmaker():
     s.population = {"p1": {"id": "p1", "ref": bookie.ref, "phrase": "the bookmaker",
                            "home": TOWN, "life": {}}}
     assert arena.pit_house(s) is keeper
+
+
+def test_a_promised_fight_is_keepable_from_a_pit_house():
+    """pt-promises keeps an NPC's promised fight only where `arena.bout_place` says the
+    speaker stages bouts. Her bookmaker's "I can certainly find you an opponent" (P18) was
+    nobody's to keep; a bookmaker and a taverner both stage bouts now."""
+    s, e, pc = _party(TAVERN)
+    keeper = _keeper(s, TAVERN, "the one behind the bar")
+    assert arena.bout_place(s, keeper) == TAVERN
+    s, e, pc = _party(MARKET)
+    bookie = instantiate("guildhand", scene=s, name="Ossa")
+    s.add(bookie)
+    s.population = {"p1": {"id": "p1", "ref": bookie.ref, "phrase": "the bookmaker",
+                           "home": TOWN, "life": {}}}
+    assert arena.bout_place(s, bookie) == MARKET
+    nobody = instantiate("guildhand", scene=s, name="Pell")
+    s.add(nobody)
+    assert arena.bout_place(s, nobody) == ""
+
+
+def test_a_bout_asked_of_the_house_is_the_houses_not_the_brawl_winners():
+    """pt-promises measured "find me a worthy opponent" said to the arena's master start a
+    fistfight with a street brawl's winner. Asked of the house, the house stages it."""
+    from rules.activeeffect import ActiveEffect
+
+    s, e, pc = _party(ARENA)
+    s.clock_minutes = 12 * 60
+    master = _keeper(s, ARENA, "the master of the games")
+    champ = instantiate("guildhand", scene=s, name="the brawler")
+    s.add(champ)
+    champ.apply_effect(ActiveEffect(
+        name="won a brawl", kind="situation", key="brawl-won", source="brawl:street",
+        origin="brawl:street", duration="until-dismissed", tags=(states.WON_A_BRAWL,),
+        payload={"over": "", "at": ARENA}))
+    out = _run(e, [{"op": "bout", "actor": pc.ref, "target": master.ref, "params": {}}])
+    assert out[0].status != "refused", out[0].tell
+    assert out[0].effects[0].get("house") == master.ref
+    s.end_encounter()
+    s2, e2, pc2 = _party(ARENA)
+    champ2 = instantiate("guildhand", scene=s2, name="the brawler")
+    s2.add(champ2)
+    champ2.apply_effect(ActiveEffect(
+        name="won a brawl", kind="situation", key="brawl-won", source="brawl:street",
+        origin="brawl:street", duration="until-dismissed", tags=(states.WON_A_BRAWL,),
+        payload={"over": "", "at": ARENA}))
+    out2 = _run(e2, [{"op": "bout", "actor": pc2.ref, "params": {}}])
+    assert champ2.has_state(states.IN_A_BOUT), "unaddressed, it is still the winner's"
