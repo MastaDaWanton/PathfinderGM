@@ -1888,6 +1888,147 @@ def _speech_is_not_a_target(action: dict, dropped: list[str]) -> None:
             action["says"] = words
 
 
+# --- every clause accounted for ---------------------------------------------------------------
+#
+# Playtest 2026-11-27 (class C): "I bend down and dip my fingers in the blood of my opponent
+# and fling it into the crowd of onlookers" came back with no act for the fling, and "I loot
+# the Orc's belongings before going over to Pipen to collect my earnings" with only the loot
+# — `dropped: []` both times, so nothing anywhere said a clause had gone. The owner's game
+# that day lost "and say a kiss on the cheek will suffice" the same way. The IF parsers'
+# rule (TADS 2/3: every clause of the command line is a command, and the rest of the line
+# is cancelled only by a stated policy, `cancelCmdLineOnFailure`) done the house way: STRUCTURE
+# in code — which of the player's characters lie under no act's own `span` — and the words
+# left over read again by the same reader, once. No word is interpreted here: a closed list
+# of function words decides only whether a leftover stretch has anything in it at all.
+
+# On in the app; off in the suite (tests/conftest.py) beside ENABLED: a test that scripts
+# the reader's replies in order would have one spent on a second reading.
+REREAD = True
+
+# The words a stretch may hold and still be nothing the player did: pronouns, articles, the
+# joins between clauses, the auxiliaries. A closed vocabulary, as `narration._CUE_STOP` is.
+_FILLER = frozenset({
+    "i", "me", "my", "mine", "myself", "you", "your", "he", "him", "his", "she", "her",
+    "hers", "they", "them", "their", "it", "its", "we", "us", "our", "a", "an", "the",
+    "this", "that", "these", "those", "and", "then", "but", "or", "so", "also", "too",
+    "as", "to", "of", "in", "on", "at", "for", "from", "with", "by", "is", "are", "am",
+    "be", "was", "will", "would", "do", "does", "did", "ll", "m", "s", "d", "ve", "re",
+    "just", "now", "next", "first", "again", "still", "well", "oh", "ok", "okay", "yes",
+    "no", "before", "after", "while", "when", "once", "finally", "there", "here",
+})
+# The frame of a quotation ('and ask, "Where…?"' left "and ask" over on her line 51):
+# filler only in a sentence that carries quoted words, never "and tell him" on its own.
+_SPEECH_FRAME = frozenset({"ask", "asks", "say", "says", "tell", "tells", "reply",
+                           "replies", "answer", "answers", "add", "adds"})
+# At most this many leftover stretches are read again: one call each, on a prompt whose
+# demonstrations the reader's KV cache already holds.
+REREAD_MAX = 2
+
+
+def _covered_at(sentence: str, spans) -> list[bool]:
+    """Which characters of `sentence` some span covers: each span found case-blind, the
+    first place it occurs that it does not already overlap."""
+    low = sentence.lower()
+    marks = [False] * len(sentence)
+    for span in spans:
+        s = " ".join(str(span or "").split()).lower()
+        if not s:
+            continue
+        at = low.find(s)
+        while at >= 0 and any(marks[at:at + len(s)]):
+            at = low.find(s, at + 1)
+        if at < 0:
+            at = low.find(s)
+        if at >= 0:
+            marks[at:at + len(s)] = [True] * len(s)
+    return marks
+
+
+def uncovered(frame: dict | None, sentence: str, also=()) -> list[str]:
+    """The stretches of the player's sentence no action's span (nor a claim, nor a span in
+    `also` — the raw reply's, whose acts `merge_repeats` folded together) covers that hold
+    a word outside `_FILLER`, in order. Empty for a question asked of the game, a failed
+    reading, a reading of no action at all (re-reading the same words is the same answer),
+    and one with an act whose span was not the player's words: what that act covered is
+    unknown, and its clause read again would be the same deed twice."""
+    if not isinstance(frame, dict) or frame.get("error") or frame.get("question"):
+        return []
+    actions = [a for a in frame.get("actions") or [] if isinstance(a, dict)]
+    if not actions or any(not a.get("span") for a in actions):
+        return []
+    from .speech import spans as quotes
+
+    text = " ".join(str(sentence or "").split())
+    filler = _FILLER | (_SPEECH_FRAME if quotes(text) else frozenset())
+    marks = _covered_at(text, [a.get("span") for a in actions] + list(also or ())
+                        + list(frame.get("claims") or []))
+    out, run = [], []
+    for ch, done in zip(text + ".", marks + [True]):
+        # A sentence's end closes a stretch too: two sentences left over are two readings.
+        if done or ch in ".!?;":
+            words = re.findall(r"[a-z]+", "".join(run).lower().replace("’", "'"))
+            if any(w not in filler for w in words):
+                out.append("".join(run).strip(" ,;:-—\"“”'‘’"))
+            run = []
+        else:
+            run.append(ch)
+    return [s for s in out if s]
+
+
+def _span_at(sentence: str, action: dict, start: int = 0) -> int:
+    span = " ".join(str(action.get("span") or "").split()).lower()
+    return sentence.lower().find(span, start) if span else -1
+
+
+def account_for_clauses(frame: dict, sentence: str, read, also=()) -> dict:
+    """The reading with every clause accounted for: each leftover stretch (`uncovered`)
+    read once more by `read(stretch) -> raw frame`, its actions held to that stretch the
+    way `ground` holds every slot to the sentence, and put in the player's order by where
+    their span stands. What was left over and what the second reading found go in
+    `dropped`, so the turn log says it either way; an act it adds carries `reread`."""
+    gaps = uncovered(frame, sentence, also)[:REREAD_MAX]
+    if not gaps:
+        return frame
+    text = " ".join(str(sentence or "").split())
+    actions = list(frame.get("actions") or [])
+    for gap in gaps:
+        try:
+            raw = read(gap)
+        except Exception as exc:  # noqa: BLE001 — a failed second reading loses nothing
+            frame.setdefault("dropped", []).append(
+                f"uncovered: {gap!r} (the second reading failed: {type(exc).__name__})")
+            continue
+        got, _gone = ground(raw if isinstance(raw, dict) else {}, gap)
+        found = [dict(a, reread=True) for a in got.get("actions") or []
+                 if _within(a.get("span"), gap)]
+        frame.setdefault("dropped", []).append(
+            f"uncovered: {gap!r} — read again: "
+            + (", ".join(a["act"] for a in found) if found else "no deed"))
+        for a in found:
+            # A bare act the first reading already has ("as I walk away" beside the walk)
+            # adds nothing to it. One with a slot of its own stays, whatever the first
+            # reading held: its words were under no act's span, so it is another deed —
+            # Jack's "Then i tell him if he finds one for me tomorrow I'll give him 20
+            # gold" read again as `talk, target: him` beside the first `talk` to him.
+            if not any(a.get(s) for s in SLOTS) and any(
+                    b.get("act") == a["act"] for b in actions):
+                frame["dropped"].append(f"{a['act']} {a.get('span')!r}: already read")
+                continue
+            # Where the leftover stretch stands, not the span's first occurrence: "walk
+            # away" may be said twice in one line.
+            at = _span_at(text, a, max(0, text.lower().find(gap.lower())))
+            # After the last action whose words come before these (one with no span found
+            # keeps its place), so the engine runs the clauses in the player's order.
+            i = len(actions)
+            for j, b in enumerate(actions):
+                if 0 <= at < _span_at(text, b):
+                    i = j
+                    break
+            actions.insert(i, a)
+    frame["actions"] = actions
+    return frame
+
+
 # The reader's reply allowance, in tokens: what its window must leave free.
 READ_TOKENS = 400
 
@@ -1931,8 +2072,23 @@ def interpret(sentence: str, *, model: str | None = None, host: str | None = Non
     except Exception:  # noqa: BLE001 — whatever the reply's JSON can fail with
         raw = None
     frame, dropped = ground(raw if isinstance(raw, dict) else {}, sentence)
-    frame.update(dropped=dropped, seconds=round(time.monotonic() - started, 2),
-                 raw=reply.text)
+    frame["dropped"] = dropped
+    if REREAD and isinstance(raw, dict):
+        def again(words: str):
+            # The same reader on the leftover words alone: the same system prompt and
+            # demonstrations, so only the last message is new to the model's cache.
+            return client.chat(
+                messages(words), model or cfg["model"], host or cfg["host"], as_json=True,
+                think=False, temperature=temperature, num_predict=READ_TOKENS,
+                provider=provider or cfg.get("provider", "ollama"),
+                api_key=api_key or cfg.get("api_key", ""), schema=reply_schema()).json()
+
+        # The raw reply's own spans count as covered: two acts `merge_repeats` folded
+        # into one ("I make camp and sleep until dawn") are one deed, not a clause lost.
+        said = [a.get("span") for a in raw.get("actions") or []
+                if isinstance(a, dict) and _within(a.get("span"), sentence)]
+        frame = account_for_clauses(frame, sentence, again, also=said)
+    frame.update(seconds=round(time.monotonic() - started, 2), raw=reply.text)
     if not isinstance(raw, dict):
         # A reply that is not a frame is a FAILED reading, said in the key both callers
         # already test (`"error" not in reading`), so the turn runs on the plan alone.
