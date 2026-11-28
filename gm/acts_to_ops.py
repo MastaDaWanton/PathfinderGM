@@ -4621,6 +4621,50 @@ def bout_spoken(raw, frame: dict | None, scene, *, ask=None, places=(),
     return raw
 
 
+# The acts a word about a street brawl comes back as: her "watch the brawl and yell 'I wish
+# to fight the winner!'" was `look` + `talk` (playtest 2026-11-27, turn 24).
+_BRAWL_ACTS = frozenset({"talk", "request", "other", "look", "challenge"})
+
+
+def brawl_spoken(raw, frame: dict | None, scene, *, ask=None,
+                 notes: list | None = None) -> list:
+    """The `bout` with a street brawl's winner, or the `brawl part` that tries to break it
+    up, that the player's words asked for (playtest 2026-11-27, class H). Detected in code (a
+    brawl is on here, or was just won here: the engine's `bond.brawling` and
+    `bond.won-a-brawl`), repaired by ONE closed question per act (`interpret.confirm_brawl`).
+    Joining is the reader's own attack and is not asked; watching needs nothing (the engine
+    fights it out at the head of the turn, `Engine._brawl_goes_on`). `ask` None adds
+    nothing."""
+    from rules import ontheway
+
+    from . import interpret
+
+    if ask is None or not isinstance(raw, list) or not frame or frame.get("error") \
+            or scene is None:
+        return raw
+    pc = scene.pc() if hasattr(scene, "pc") else None
+    if pc is None or not ontheway.brawl_on(scene):
+        return raw
+    have = {_op(r) for r in raw}
+    for a in frame.get("actions") or []:
+        if not interpret.acting(a) or str(a.get("act") or "") not in _BRAWL_ACTS:
+            continue
+        said = ask(str(a.get("span") or ""))
+        if said == "winner" and "bout" not in have:
+            have.add("bout")
+            raw = raw + [{"op": "bout", "actor": pc.ref, "params": {},
+                          "because": "the player asks to fight the winner"}]
+            if notes is not None:
+                notes.append("the bout with the brawl's winner, added")
+        elif said == "part" and "brawl" not in have:
+            have.add("brawl")
+            raw = raw + [{"op": "brawl", "actor": pc.ref, "params": {"do": "part"},
+                          "because": "the player tries to break up the fight"}]
+            if notes is not None:
+                notes.append("breaking up the brawl, added")
+    return raw
+
+
 def sea_spoken(raw, frame: dict | None, scene, *, ask=None, notes: list | None = None) -> list:
     """The `sea` op the player's words make about the other ship, when the plan wrote none.
 

@@ -2819,6 +2819,43 @@ def confirm_bout(span: str, *, model: str | None = None) -> str:
     return BOUT_ANSWERS.get(_closed(messages, tuple(BOUT_ANSWERS), model), "")
 
 
+# Whether the player's words, with two people brawling in front of them, ask to fight the
+# winner or try to break the fight up (`acts_to_ops.brawl_spoken`). Playtest 2026-11-27 turn
+# 24: "watch the brawl and yell 'I wish to fight the winner!'" was `look` + `talk`, and the
+# talk opened a calm conversation with one of the brawlers. Joining in is the reader's own
+# attack, so it is "something else" here. Demonstrations written for this, in no world's
+# words; her own line is not among them.
+BRAWL_ANSWERS = {"asks to fight the winner": "winner",
+                 "tries to break up the fight": "part", "something else": ""}
+_BRAWL_DEMOS = [
+    ("shout that I'll take on whoever's left standing", "asks to fight the winner"),
+    ("tell them the winner can fight me next", "asks to fight the winner"),
+    ("call out a challenge to the winner", "asks to fight the winner"),
+    ("step between them and tell them to stop", "tries to break up the fight"),
+    ("pull them apart", "tries to break up the fight"),
+    ("roar at them to knock it off", "tries to break up the fight"),
+    ("watch the fight", "something else"),
+    ("punch the taller one", "something else"),
+    ("ask the woman beside me what started it", "something else"),
+    ("bet a silver on the big one", "something else"),
+]
+
+
+def confirm_brawl(span: str, *, model: str | None = None) -> str:
+    """"winner" when the words ask to fight the winner of the brawl in front of the
+    character, "part" when they try to break it up, else ""."""
+    system = ("In a role-playing game two people are brawling in the street in front of the "
+              "character. Answer from the words alone: does the character ask to fight "
+              "whoever wins, try to break up the fight (stop them, part them), or something "
+              "else? Hitting one of them or watching is something else.")
+    messages = [{"role": "system", "content": system}]
+    for said, answer in _BRAWL_DEMOS:
+        messages.append({"role": "user", "content": f"The words: {said}"})
+        messages.append({"role": "assistant", "content": json.dumps({"answer": answer})})
+    messages.append({"role": "user", "content": f"The words: {span}"})
+    return BRAWL_ANSWERS.get(_closed(messages, tuple(BRAWL_ANSWERS), model), "")
+
+
 # Whether the player's words put a ship they hold out to cruise (`acts_to_ops.cruise_spoken`),
 # asked only aboard a ship the PC holds with no other ship in sight: the engine's `sea`
 # `cruise`, or nothing. Playtest 2026-11-16 #8/#9: "take the Red Gull out along the trade

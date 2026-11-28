@@ -706,6 +706,19 @@ def _the_land(dice, biome: str, level: int, apl: int | None, keep=None, climates
     return eb.choose(rows, party, hard, lambda n: pick_index(dice, n, "what lives out here"))
 
 
+def brawl_on(scene) -> bool:
+    """Whether a street brawl is on at the party's place, or was just won there with its
+    winner still up (`Engine._start_brawl`'s `bond.brawling`, `bond.won-a-brawl`): the
+    reader's door asks this before its closed question (`acts_to_ops.brawl_spoken`)."""
+    from . import states
+
+    at = str(getattr(scene, "at", "") or "")
+    return any(str((e.payload or {}).get("at") or "") == at
+               for a in (getattr(scene, "actors", {}) or {}).values() if not a.is_down
+               for e in a.effects
+               if states.BRAWLING in (e.tags or ()) or states.WON_A_BRAWL in (e.tags or ()))
+
+
 def walk_cut(scene, actor=None) -> dict | None:
     """The walk `actor` (the player by default) still means to finish from where they
     stand — {"to", "name", "at", "by", "kind"} — read off their `states.MAKING_FOR`
@@ -746,7 +759,11 @@ def hours_walked(meeting: "Meeting | None", hours: int) -> int:
 # back as "the watchmen are making their rounds" (docs/playtest-2026-09-28.md, 16).
 WHY = {
     "press": "the cart is across the way and will not shift",
-    "squabble": "the crowd round them will not part",
+    # The two named ARE the fight, said in so many words: "Met there by the commoner and
+    # the second commoner: the crowd round them will not part" became "a commoner and a
+    # second commoner stand among the spectators" (playtest 2026-11-27, turn 22).
+    "squabble": "they are the two going at each other, and the crowd round them will "
+                "not part",
     "hawker": "they want a sale out of you",
     "beggar": "they want alms",
     "patrol": "they are looking at faces, yours among them",

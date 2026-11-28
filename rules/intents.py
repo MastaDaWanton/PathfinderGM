@@ -519,6 +519,10 @@ OPS: dict[str, tuple[tuple[str, ...], tuple[str, ...], str]] = {
     # opponent, the purse and the fight are all the engine's. Written only by the act->op
     # table from the reader's `challenge` act (CODE_ONLY_OPS).
     "bout": ((), ("actor",), "player"),
+    # A street brawl met on the way (`Engine._op_brawl`): `do` is "watch" (fought out by
+    # the engine) or "part" (the player's Intimidate to break it up). Written only by the
+    # engine and the act->op table (CODE_ONLY_OPS).
+    "brawl": ((), ("actor", "do"), "player"),
     # Giving oneself up to the law (rules/trial.py `give_up`): yielding mid-fight, handing
     # oneself in, owning up to a crime. Aimed by `target` at the one yielded to; the law
     # present is the engine's. Written only by the act->op table (CODE_ONLY_OPS).
@@ -959,7 +963,7 @@ CODE_ONLY_PARAMS = frozenset({"undecided", "not_here", "looks_in", "defending", 
 # `harvest` since 2026-11-01: the reader's `harvest` act, built whole (`acts_to_ops._harvest`).
 # `bout` since 2026-11-18: the reader's `challenge` act at an arena (`acts_to_ops._challenge`).
 CODE_ONLY_OPS = frozenset({"job", "make", "craft", "greet", "commission", "harvest",
-                           "disguise", "surrender", "bout", "live_off_land", "hunt",
+                           "disguise", "surrender", "bout", "brawl", "live_off_land", "hunt",
                            "hex_move", "hex_enter", "style",
                            # Feat loop b5-core: the combat bar's readied action, and
                            # the reload the engine splices before a crossbow's shot.
