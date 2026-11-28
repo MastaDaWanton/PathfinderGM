@@ -877,6 +877,17 @@ _READS_MECHANICS = {
         "views._finish makes for already_there, rather than the free prompt's reading of "
         "the tell's words ('You are at … now.'). Nothing it reads reaches the narrator; "
         "the arrival reaches it as the tell.",
+    "gm/planned.py:_effects":
+        "the beat's WEIGHT and KIND (`beat_weight`, `beat_kind`, `first_visit`, "
+        "`fight_ended`): whether the walk was a first visit, a fight ended or something "
+        "was found decides how long the act slot is asked to be and which library passage "
+        "it is shown (feat/rich-prose, 2026-11-28). The owner's ruling: code decides weight "
+        "from engine facts, never a model. Nothing read here is put in front of the "
+        "narrator; the slot still writes from its tells.",
+    "gm/planned.py:see_slot":
+        "which act slot carries the set dressing on an arrival: the one whose tells are "
+        "the walk's (an outcome with a biome effect). Picks a slot; no effect field "
+        "reaches the prompt (the first live probe dressed the goodbye before the walk).",
     "gm/planned.py:came_somewhere":
         "decides only whether a stranger here gets a first-meeting reply slot (playtest "
         "2026-11-23 O4): any act's biome effect with a new place — a walk, a venture, a "

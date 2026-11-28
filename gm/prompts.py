@@ -4303,4 +4303,9 @@ def demonstrations() -> tuple[tuple[str, str], ...]:
         out.append((f"MANNER_REPAIR_EXAMPLE[{key}]", str(line)))
     out.append(("NARRATION_REPAIR_EXAMPLE",
                 str(json.loads(NARRATION_REPAIR_EXAMPLE["assistant"])["narration"])))
+    # The planned slots' library (content/style/passages.txt, `gm/passages`), 2026-11-28.
+    from . import passages
+
+    for i, block in enumerate(passages.library()):
+        out.append((f"PASSAGES[{block['kind']}.{block['length']}.{i}]", block["prose"]))
     return tuple(out)

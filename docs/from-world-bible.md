@@ -125,6 +125,24 @@ were never mentioned (playtest items 17 and 19).
 | `play.places[].features` | Absent. Added 2026-10-03 (playtest item 9, docs/where-and-when.md): "head for the side door" founded *the smithy* and "move it toward the storage area" founded *the storage area*, because nothing said a counting house HAS a side door or a dock a storage area. The app now treats a room's fittings as things to walk to, from a fixed word list (`judgement._FIXTURES`); nothing reads this field yet | Per place, the few parts a person walks to inside it, each `{"name": "the side door", "leads_to": "<place id or empty>"}`. A feature with `leads_to` is a door: walking TO it stays in the scene, going THROUGH it is a travel to that id. Names are the world's own; never invented by the app |
 | `play.settlements[].daylight` | Absent; the app's hour words assume a temperate day (dawn 3–8, dusk 16–21; `gm/checks/time_of_day.WINDOWS`), the same in every world | Words, not hours: `"long days"`, `"short days"`, `"even"`, or the world's own sentence about its sky (a world with two suns, or none, says so). The time-of-day check is where it would widen or narrow the windows; nothing reads it yet |
 
+### What a place is like to stand in (rich prose, 2026-11-28)
+
+The narrator now dresses a beat from held facts only (`docs/rich-prose.md`). It reads a
+place's `about`, the settlement's Architecture / Landscape facts, and our own
+world-agnostic table of sounds and smells by kind of place. What the export could give:
+
+- **A sentence of sense per place**: `"senses": {"sound": "...", "smell": "..."}` on each
+  place record, in the world's own words. The table's lines are true of a market anywhere,
+  not of this market. Branford's bridge is "Over the water, and tolled either way.", which
+  is all the narrator has of it.
+- **A visible `about`.** Several places' `about` is a social fact ("A temple faction that
+  quietly funds half the city guard's wages"), which cannot be seen. A short "what you see
+  standing here" field beside it would stop the narrator inventing a look.
+- **Weather.** The app holds no local weather (only a region's climate and on-the-road
+  weather events). A region's weather by season (a closed list: clear, overcast, rain,
+  fog, snow, storm, with how often each comes) would let the engine roll the day's
+  weather and the narrator say it.
+
 ### People
 
 | Field | Now | Best shape |

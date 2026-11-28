@@ -640,22 +640,139 @@ def see_lines(brief: str, engine, said=None) -> list[str]:
     return rest + light + hour
 
 
-def see_slot(slots: list[dict], brief: str, engine) -> None:
-    """WHAT IS HERE TO SEE and its demonstration on the beat's first act slot, in place,
-    out of a fight; the slot grows by `SEE_EACH` a line, to `FACT_CEILING`."""
+def see_slot(slots: list[dict], brief: str, engine, weight: str = "usual",
+             kind: str = "act", outcomes=()) -> None:
+    """WHAT IS HERE TO SEE and its demonstration on the beat's act slot, in place, out of
+    a fight; the slot grows by `SEE_EACH` a line, to `FACT_CEILING` — or, on a beat that
+    matters (`beat_weight` "full"), is asked for a full passage (`FULL_WANT`).
+
+    The lines are `see_lines` and the SET DRESSING sheet beside them (`gm/set_dressing`,
+    more of it the heavier the beat); the demonstration is one passage of the beat's
+    kind from the library (`gm/passages`, long on a full beat), the ferry landing when
+    the library has none. The slot dressed is the first act, or the last on a beat that
+    ends a fight: the fight's end is the moment, and a blow slot before it keeps its own
+    blow facts. On an arrival it is the act that walked there: the first live probe put
+    the bridge's whole sheet on the goodbye before the walk ("You turn your back on
+    Ashla …"), and the arrival slot after it got nothing."""
+    from . import passages, set_dressing
+
     if getattr(engine.scene, "in_encounter", False):
         return
-    first = next((s for s in slots if s["key"].startswith("fact")
-                  or s["key"] in ("doing", "keeps")), None)
-    lines = see_lines(brief, engine, getattr(engine.scene, "said", None))
+    acts = [s for s in slots if s["key"].startswith("fact") or s["key"] in ("doing", "keeps")]
+    first = (acts[-1] if kind == "fight" else acts[0]) if acts else None
+    if kind == "arrival":
+        came = {getattr(o, "tell", "") for o in outcomes or []
+                if any(isinstance(e, dict) and e.get("kind") == "biome" and e.get("place")
+                       and e.get("place") != e.get("was_place")
+                       for e in (getattr(o, "effects", None) or []))} - {""}
+        first = next((s for s in acts if came & set(s.get("tells") or ())), first)
+    said = getattr(engine.scene, "said", None)
+    lines = see_lines(brief, engine, said)
+    if first is not None and weight != "brief":
+        have = {x.split(":", 1)[0] for x in lines}
+        lines = lines + set_dressing.sheet(engine, brief, weight, have)
     if first is None or not lines:
         return
-    first["see"] = ("WHAT IS HERE TO SEE (engine facts about this place now; work one or "
-                    "two of them into the act, in your own words, only as they are; nothing "
+    if weight == "full":
+        # The settlement's own sentence is a social fact ("Branford runs on priest-scribes
+        # holding informal authority…"): nothing to see, and on the replay a full passage
+        # turned it into a person on 7 of 28 arrivals. An ordinary beat keeps it as before.
+        lines = [x for x in lines if not x.startswith("the place in its own words")]
+        # Length follows the facts: too few concrete lines and the beat is asked as usual.
+        if set_dressing.concrete(lines) < set_dressing.FULL_NEEDS:
+            weight = "usual"
+    full = weight == "full"
+    block = passages.pick(kind, "long" if full else "short", said)
+    first["see"] = ("WHAT IS HERE TO SEE (engine facts about this place now; work "
+                    + ("several" if full else "one or two")
+                    + " of them into the act, in your own words, only as they are; nothing "
                     "beyond them):\n" + "\n".join(f"- {x}" for x in lines)
-                    + "\n\n" + _ACT_DEMO)
-    first["demo_words"] = _DEMO_WORDS_ACT
-    first["want"] = min(FACT_CEILING, first["want"] + SEE_EACH * len(lines))
+                    + "\n\n" + (passages.shown(block) if block else _ACT_DEMO))
+    first["demo_words"] = tuple(block["words"]) if block else _DEMO_WORDS_ACT
+    if full:
+        first["full"] = True
+        first["want"] = max(first["want"], FULL_WANT)
+    else:
+        first["want"] = min(FACT_CEILING, first["want"] + SEE_EACH * len(lines))
+
+
+# --- how much a beat weighs (2026-11-28, feat/rich-prose) ------------------------------
+#
+# The owner's second idea: code decides each beat's weight from engine facts, never a
+# model. A beat that matters gets a full passage: arriving somewhere for the first time,
+# a stranger first seen, a fight ending, something found. A beat where nothing was
+# decided, or everything tried was refused, stays as short as it was. The traditions do
+# exactly this for rooms: Inform's room description is printed in full on the first visit
+# and abbreviated after (BRIEF mode; Inform Recipe Book §3.1), as MUDs' brief/verbose
+# modes do; Hidden Door's reviewers (Bicking) found a model left to pace itself lingered
+# over a trivial toll. FActScore (Min et al. 2023) measured precision falling in the later
+# part of long generations, so length is spent only where the beat holds the facts for it
+# (the set-dressing sheet grows with the weight; `set_dressing.LINES`).
+FULL_WANT = 700
+# What a full beat may run to out of a fight, beside `BEAT_BUDGET`: the full act slot
+# and the reply or aside after it.
+BEAT_BUDGET_FULL = 1350
+_REST_OPS = frozenset({"rest", "advance_time", "eat", "drink"})
+_CRAFT_OPS = frozenset({"craft", "make", "harvest", "forage", "prospect", "gather", "work",
+                        "mend", "repair", "hunt", "live_off_land", "track"})
+_TALK_OPS = frozenset({"say", "talk", "greet", "leave_talk"})
+# The engine's records of something found or a matter moved: a room's traces, a hidden
+# thing located, a quest begun or stepped.
+_FOUND_KINDS = frozenset({"room_facts", "knows_where", "quest", "quest_step"})
+
+
+def _effects(outcomes):
+    return [e for o in outcomes or [] for e in (getattr(o, "effects", None) or [])
+            if isinstance(e, dict)]
+
+
+def first_visit(outcomes) -> bool:
+    """Whether this turn's walk stood the party somewhere it had never been: the travel
+    op's own `first` on its biome effect (`Engine._op_travel`'s `new_here`)."""
+    return any(e.get("kind") == "biome" and e.get("first") and e.get("place")
+               and e.get("place") != e.get("was_place") for e in _effects(outcomes))
+
+
+def fight_ended(engine, outcomes) -> bool:
+    """A fight that was on this turn and is over now: blows struck or the encounter's own
+    end recorded, and no encounter standing."""
+    if getattr(engine.scene, "in_encounter", False):
+        return False
+    return any(getattr(o, "blows", None) for o in outcomes or []) or any(
+        e.get("kind") == "encounter" and e.get("ended") or e.get("fight_ended")
+        for e in _effects(outcomes))
+
+
+def beat_weight(engine, outcomes, slots: list[dict]) -> str:
+    """"full", "usual" or "brief", from engine facts only (the section note)."""
+    acts = [o for o in outcomes or [] if getattr(o, "tell", "")]
+    if not acts or all(getattr(o, "status", "") == "refused" for o in acts):
+        return "brief"
+    if first_visit(outcomes) or fight_ended(engine, outcomes) \
+            or any(s.get("meets") for s in slots) \
+            or any(e.get("kind") in _FOUND_KINDS for e in _effects(outcomes)):
+        return "full"
+    return "usual"
+
+
+def beat_kind(engine, outcomes, slots: list[dict]) -> str:
+    """Which of the library's kinds (`passages.KINDS`) this beat is, by its ops and
+    effects: the demonstration shown is one of these."""
+    ops = {getattr(o, "op", "") for o in outcomes or []
+           if getattr(o, "status", "") != "refused"}
+    if fight_ended(engine, outcomes):
+        return "fight"
+    if any(e.get("kind") in _FOUND_KINDS for e in _effects(outcomes)):
+        return "discovery"
+    if came_somewhere(outcomes):
+        return "arrival"
+    if ops & _REST_OPS:
+        return "rest"
+    if ops & _CRAFT_OPS:
+        return "craft"
+    if ops & _TALK_OPS or any(s["key"] == "reply" for s in slots):
+        return "conversation"
+    return "act"
 
 
 # --- the way travelled (2026-11-21) ----------------------------------------------------
@@ -1497,6 +1614,39 @@ _MOOD_AFTER = re.compile(
 _MOOD_BEFORE = re.compile(
     r"\b(?:palpable|thick|heavy|simmering|lingering|underlying|mounting|growing|"
     r"strained|unspoken|quiet|silent|signs of)\s+(?:\w+\s+)?" + _MOOD + r"\b", re.I)
+
+
+# What a dressed slot pads with when it runs out of facts (feat/rich-prose, 2026-11-28).
+# Measured on the replay of the two 2026-11-27 games, 28 first-visit arrivals asked for a
+# full passage: a weather word on 14 (2 before), a mood sentence on 11 (1 before) —
+# "The midday sun beats down", "the weight of the village's social structure … is felt in
+# the hushed, solemn atmosphere". Zhao et al. 2025 name it facts exhaustion: a model asked
+# for more than its facts hold fills in. The engine holds no weather, so a weather word
+# the slot's own facts do not hold is padding; so is an atmosphere told instead of shown
+# (the owner's ruling of 2026-11-21, `told_not_shown`). Closed words, never a reading.
+_WEATHER = re.compile(r"\b(sun|suns|sunlight|sunshine|sunlit|sunny|sunbeams?|clouds?|cloudy|"
+                      r"overcast|rain|raining|drizzle|mist|misty|fog|foggy|breeze|"
+                      r"snow|snowing|storm|stormy)\b", re.I)
+_ATMOSPHERE = re.compile(r"\b(?:atmosphere|ambiance|ambience|the weight of|an air of|"
+                         r"palpable)\b", re.I)
+
+
+# The redo's own vocabulary, which a scene never needs: closed words, our machinery's.
+_MACHINERY = re.compile(r"\b(?:prompt|slots?|the facts|instructions?|the engine|the example)\b",
+                        re.I)
+
+
+def padded(text: str, context: str) -> list[str]:
+    """The sentences of a dressed slot that pad: a weather word `context` (the plan and
+    what is already written) does not hold, or an atmosphere told (`told_not_shown`, or
+    "atmosphere", "the weight of", "an air of")."""
+    held = {w.lower() for w in _WEATHER.findall(context or "")}
+    out = []
+    for sent in narration_mod._sentences(text or ""):
+        weather = [w for w in _WEATHER.findall(sent) if w.lower() not in held]
+        if weather or _ATMOSPHERE.search(sent) or told_not_shown(sent):
+            out.append(sent)
+    return out
 
 
 def told_not_shown(text: str) -> list[str]:
@@ -2403,7 +2553,11 @@ def slot_messages(plan: list[dict], slots: list[dict], i: int, written: list[str
     """The call for slot `i`: the plan, what is already written, and this slot alone."""
     so_far = " ".join(w for w in written if w)
     s = slots[i]
-    size = (f" About {s['max']} characters at most: "
+    # A full beat is asked for its length, not capped at it: on the first live probe,
+    # "About 700 characters at most: three to five sentences" came back at 330.
+    size = (f" About {s['max']} characters: four to six sentences, the act first and then "
+            "what is here to see." if s.get("max") and s.get("full") else
+            f" About {s['max']} characters at most: "
             + ("three to five sentences." if s.get("way") else
                "one to three sentences." if s.get("see") else "one or two sentences.")
             if s.get("max") else "")
@@ -2704,13 +2858,16 @@ def write(engine, *, brief: str, outcomes, player_input: str, who: tuple,
     Raises `PlanFailed` (or the client's own error) when a core slot call fails or comes
     back empty: the caller hands the beat to the free narrator."""
     model, host, provider, key = who
-    budget = budget if budget is not None else budget_for(engine)
     said = getattr(engine.scene, "said", None)
     built = (turn_plan(engine, outcomes, said) if acting else
              build_plan(engine, player_input, outcomes, pull=pull, last_beat=last_beat,
                         reading=reading))
+    weight = "usual" if acting else beat_weight(engine, outcomes, built)
     if not acting and not way_slot(built, outcomes, engine):
-        see_slot(built, brief, engine)
+        see_slot(built, brief, engine, weight, beat_kind(engine, outcomes, built), outcomes)
+    if budget is None:
+        budget = (BEAT_BUDGET_FULL if any(s.get("full") for s in built)
+                  and not engine.scene.in_encounter else budget_for(engine))
     slots, dropped = allocate(built, budget)
     people = present(engine)
     plan = plan_messages(brief, slots, people, _place(engine), last_beat=last_beat,
@@ -2744,6 +2901,39 @@ def write(engine, *, brief: str, outcomes, player_input: str, who: tuple,
         if met:
             said[MET_KEY] = list(dict.fromkeys([*(said.get(MET_KEY) or ()), *met]))
     return out
+
+
+def _not_padded(out: Planned, plan, slots, i, written, who, s: dict, text: str, data, *,
+                final: bool, lift, core) -> tuple[str, object]:
+    """A dressed slot's padding (`padded`): asked once more with the sentences named;
+    what still pads after that is cut, never the slot's first sentence (the act)."""
+    context = " ".join([plan[0]["content"], plan[1]["content"], *written])
+    bad = padded(text, context)
+    if not bad:
+        return text, data
+    named = " ".join(f'"{x}"' for x in bad[:3])
+    text2, data2 = _ask(out, plan, slots, i, written, who, suggest=final, lift=lift,
+                        core=core,
+                        redo=f"You wrote: {text!r}. These sentences say what no fact here "
+                             f"holds: {named}. The engine keeps no weather (say only the "
+                             "daylight you were given, if any), and a place's customs or "
+                             "troubles are never a feeling in the air: show something there "
+                             "is to see, hear or smell, or leave it out. Write it again from "
+                             "the facts only.")
+    # A re-ask that answers the redo instead of the scene is refused: on the v2 replay one
+    # of 31 came back "The final prompt asks to ensure the description of the floor…".
+    if text2 and not (_MACHINERY.search(text2) and not _MACHINERY.search(text)):
+        text, data = text2, (data2 if final else data)
+    still = padded(text, context)
+    out.calls[-1]["note"] = "padding named" + (" - still there" if still else "")
+    if still:
+        sents = narration_mod._sentences(text)
+        kept = [x for n, x in enumerate(sents) if n == 0 or x not in still]
+        if kept != sents:
+            text = " ".join(kept)
+    out.notes.append(f'the "{s["key"]}" slot: padding {named} - asked again'
+                     + (", cut" if still else ", fixed"))
+    return text, data
 
 
 def _prio(s: dict) -> int:
@@ -3557,6 +3747,8 @@ def _write_slots(out: Planned, plan, slots, who, last: str, lift, check=None,
                     text, data = text2, (data2 if final else data)
                 out.notes.append(f'the "{s["key"]}" slot: demo leak {named} - asked again'
                                  + (", still there" if again else ", fixed"))
+            text, data = _not_padded(out, plan, slots, i, written, who, s, text, data,
+                                     final=final, lift=lift, core=core)
         if s.get("verbatim"):
             text = _quoted_as_said(out, plan, slots, i, written, who, s, text,
                                    final=final, lift=lift, core=core)
