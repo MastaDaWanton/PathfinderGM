@@ -2174,7 +2174,45 @@ KIND_WORDS: dict[str, str] = {
     "tanyard": "tannery", "tan yard": "tannery", "tan-yard": "tannery",
     "tan pits": "tannery", "tan-pits": "tannery", "tanpits": "tannery",
     "tanner's yard": "tannery", "tannery yard": "tannery",
+    # The market by what it is made of (playtest 2026-11-27 P57: "go outside to search the
+    # stalls for breakfast" found no place, and Perception searched the well). A stall is
+    # a counter of the market (content/rules/stall-lines.json), so the stalls are it.
+    "stalls": "market", "market stalls": "market", "marketplace": "market",
+    "market place": "market", "bazaar": "market",
 }
+
+# The kind that serves for a missing one, ASKED and never walked to unasked (owner ruling
+# 2026-11-28, card 1: "Vormoor has no tavern. Go to the inn instead?"). A village is drawn
+# with an inn and never a tavern (`ALWAYS_BY_SCALE`), and the engine already holds the two
+# as one setting, "a tavern or inn" (`_TAVERN_KINDS`), and the inn's counter pours and
+# serves meals (the CRB lists ale, meals and inn stays together, Food, Drink & Lodging).
+STANDS_IN = {"tavern": "inn"}
+# Kind words `find` never walks by itself. "The bar" is the counter of the room one stands
+# in as often as a tavern (`fixtures.held_to_words`, 2026-11-12: "sit at the bar" in an
+# inn); only the asked offer reads it as one. "The shop" and "the store" name any counter
+# (`by_keeper` reads the ones that say whose), never the workshops by default.
+_NOT_WALKED = frozenset({"bar", "shop", "store"})
+
+
+def stands_in(places, wanted: str, near: str = "") -> tuple[str, Place] | None:
+    """(the kind the words asked for, the place that serves for it) when the words name a
+    kind this settlement does not have and `STANDS_IN` offers one it does: "the tavern",
+    "a pub" or "the bar" in a village is ("tavern", its inn). None otherwise — and None
+    when the words name a place `find` already finds."""
+    if find(places, wanted, near) is not None:
+        return None
+    want = " ".join(str(wanted or "").split()).lower()
+    for article in ("the ", "a ", "an "):
+        want = want.removeprefix(article)
+    if not want:
+        return None
+    kind = kind_named(want)
+    if kind not in STANDS_IN:
+        kind = kind_named(want.split()[-1])
+    if kind not in STANDS_IN:
+        return None
+    served = find(places, "the " + STANDS_IN[kind], near)
+    return (kind, served) if served is not None else None
 
 
 def kind_named(kind: str) -> str:
@@ -2626,6 +2664,13 @@ def find(places, wanted: str, near: str = "") -> Place | None:
             want = "the " + want[len(article):]
     named = [p for p in places or ()
              if want in (p.id.lower(), p.name.lower(), p.name.lower().removeprefix("the "))]
+    # One name written as two words or hyphened: "the guild hall" is the guildhall
+    # (playtest 2026-11-27 P63: not found, and the turn stood still; the next turn's
+    # "guildhall" walked).
+    squash = _re.sub(r"[\s-]+", "", want.removeprefix("the "))
+    named = named or [p for p in places or ()
+                      if squash and _re.sub(r"[\s-]+", "", p.name.lower()
+                                            .removeprefix("the ")) == squash]
     if named:
         return _nearest(named, near)
     # A ship's room by her name, from aboard her too: "the hold of the Red Gull" is "the
@@ -2664,6 +2709,16 @@ def find(places, wanted: str, near: str = "") -> Place | None:
     kept = by_keeper(places, want, near)
     if kept is not None:
         return kept
+    # A kind said the way people say it: "the stalls" is the market, "a pub" the tavern
+    # (`KIND_WORDS`), by the place's own name or its founded kind. Playtest 2026-11-27 P57.
+    said = want.removeprefix("the ")
+    kind = kind_named(said)
+    if kind != said and said not in _NOT_WALKED:
+        same = [p for p in places or ()
+                if kind in (p.name.lower().removeprefix("the "),
+                            kind_named(getattr(p, "kind", "") or ""))]
+        if same:
+            return _nearest(same, near)
     # The GM's own dressing of a real place: "the merchant's gate" for "the gate", "the
     # old market" for "the market". Measured at the table, 2026-09-06: the plan wrote
     # `travel` to "the merchant's gate", the exact match failed, and the turn was a 502.

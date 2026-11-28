@@ -4224,6 +4224,13 @@ def say(request):
         c.save()
         return JsonResponse(_state(c))
 
+    # The walk the last turn asked about, answered (`_offer_answered`): the line held then
+    # runs now with the place that serves, and the player's own "yes" is what the page
+    # shows. Any other line lets the offer go.
+    if typed and not carry_on and not attached:
+        text = _offer_answered(c, text)
+    elif c.scene.offered:
+        c.scene.offered = {}
     c.transcript.append(beat)
     if place is not None:
         return _the_way_there(c, place, text, typed, acting, claim, beat)
@@ -4435,6 +4442,8 @@ def _plan_and_run(c, text: str, acting: tuple, claim: str = "", attached=None):
     # beside the detectors' opinion, so every disagreement is on the record
     # (docs/the-interpreter.md).
     plan.reading = getattr(agent, "reading", None)
+    if getattr(plan, "asked", ""):
+        return _asked_first(c, plan, text)
     # And the attachments, into the turn log's `turn` row beside it (`_log_turn`).
     if attached:
         plan.attachments = [dict(a) for a in attached]
@@ -4443,6 +4452,50 @@ def _plan_and_run(c, text: str, acting: tuple, claim: str = "", attached=None):
     # prose brings the keeper to the counter, and the player pays on the screen.
     offer = _trade_offer(c, text) if getattr(resp, "status_code", 200) == 200 else None
     return _with(resp, {"trade": offer}) if offer else resp
+
+
+def _asked_first(c, plan, text: str):
+    """A held turn (`TurnPlan.asked`): the question is the GM's line in the story, and
+    nothing runs — no engine op, no clock, no NPC turn, no prose call. Owner ruling
+    2026-11-28, card 1: "Vormoor has no tavern. Go to the inn instead?" before moving.
+    The answer is the next line's (`_offer_answered`)."""
+    c.history.append({"role": "user", "content": text})
+    c.history.append({"role": "assistant", "content": json.dumps(
+        {"narration": plan.asked, "intents": []})})
+    c.transcript.append({"who": "gm", "text": plan.asked})
+    c.suggestions = list(plan.suggestions or [])
+    c.turn_log.append(history_mod.stamp(c, {
+        "kind": "asked", "player": text, "reading": plan.reading,
+        "repairs": list(plan.repairs), "asked": plan.asked,
+        "offered": dict(c.scene.offered)}))
+    c.save()
+    return JsonResponse(_state(c))
+
+
+def _offer_answered(c, text: str) -> str:
+    """The line to run for `text` when the last turn asked about a walk
+    (`Scene.offered`): the held line with the place that serves put in for the one asked
+    for, when the reader's closed question says the words take the offer; else `text`
+    unchanged. The offer goes either way — answered, declined, or passed over by a new
+    deed, as Inform drops its "which do you mean" when the reply is a new command."""
+    from gm import interpret
+
+    offer = dict(c.scene.offered or {})
+    c.scene.offered = {}
+    if not offer:
+        return text
+    question = f"Go to {offer.get('place')} instead of {offer.get('asked')}?"
+    if _offer_reply(text, question) != "takes it":
+        return text
+    return interpret.offer_taken(offer)
+
+
+def _offer_reply(text: str, question: str) -> str:
+    """The reader's closed answer to the question (`interpret.confirm_offer`); "" with
+    the reader off (the suite), so the offer lapses."""
+    from gm import interpret
+
+    return interpret.confirm_offer(text, question) if interpret.ENABLED else ""
 
 
 def _attached_not_planned(plan, acting) -> dict | None:

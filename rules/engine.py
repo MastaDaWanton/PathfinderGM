@@ -489,6 +489,10 @@ class Scene:
     # Fixtures the reader named in a room that had none of that kind, by place id
     # (`rules/fixtures.name_one`): the stored exception to derived fixtures, kept for good.
     fixtures_named: dict[str, list[dict]] = field(default_factory=dict)
+    # A walk the last turn asked about instead of taking (`acts_to_ops.offered`, owner
+    # ruling 2026-11-28: "Vormoor has no tavern. Go to the inn instead?"): {"asked",
+    # "place", "sentence"}. Answered, or lapsed, by the next line (`views._offer_answered`).
+    offered: dict = field(default_factory=dict)
     # Places a person named that the settlement does not have yet (`rules/heard_places.py`):
     # heard of, not been to — Inform's *familiar*. Stored because a conversation made
     # them; each becomes a place through `found`, under the landmark the speaker gave,
@@ -10524,14 +10528,24 @@ class Engine:
             return self._haggle_job(intent, actor, target, mods, partial, offered,
                                     value, basis, asks, now)
         resolved_dc = dc_mod.ResolvedDC(value=value, band=None, basis=basis)
-        roll = self._roll_or_suspend(intent, actor, mods, label="Diplomacy check",
-                                     dc=resolved_dc.final, partial=partial)
-        margin = roll.total - resolved_dc.final
+        # Rolled only when the answer is in doubt (playtest 2026-11-27, the owner's plan:
+        # "requesting rolls only when the answer is in doubt"). The book's two certain
+        # answers: a helpful creature "gives in to most requests without a check" (CRB
+        # Diplomacy, under the attitude table), and a check the character cannot fail
+        # needs no die — out of danger they may take 10 (CRB, Taking 10); in a fight only
+        # a natural 1 reaching the DC is sure (no automatic failure on a skill check).
+        # Haggling a wage always rolls (`_haggle_job`, above): the owner's "haggling rolls".
+        sure = self._request_sure(actor, target, mods, resolved_dc.final)
+        roll = None if sure else self._roll_or_suspend(
+            intent, actor, mods, label="Diplomacy check", dc=resolved_dc.final,
+            partial=partial)
+        margin = 0 if roll is None else roll.total - resolved_dc.final
         granted = margin >= 0
         effects: list[dict] = []
         paid = 0
         if granted:
-            tell = (f"{asks} {actor.name} makes the diplomacy check{dc_mod.by(margin)}."
+            tell = (f"{asks} {sure}" if roll is None else
+                    f"{asks} {actor.name} makes the diplomacy check{dc_mod.by(margin)}."
                     + self.reward_check(actor, "diplomacy", resolved_dc.final,
                                         obstacle=target.ref))
             if kind == requests_mod.PAYMENT:
@@ -10559,9 +10573,23 @@ class Engine:
         talk = self.join_talk(target)
         if talk:
             tell = f"{tell} {talk}"
-        return Outcome(intent_id=intent.id, op="check", rolls=[roll],
+        return Outcome(intent_id=intent.id, op="check", rolls=[roll] if roll else [],
                        dc=resolved_dc.as_dict(), verdict="success" if granted else "failure",
                        margin=margin, effects=effects, tell=tell, because=intent.because)
+
+    def _request_sure(self, actor, target, mods, dc: int) -> str:
+        """Why a request needs no die, as the tell's words, or "" when it is in doubt and
+        is rolled (`_make_request`)."""
+        from . import attitude
+        from .dice import stack
+
+        if attitude.step_of(attitude.of(target)) >= attitude.step_of("helpful"):
+            return f"{target.name} is glad to help, and needs no persuading."
+        floor = 1 if self.scene.in_encounter else 10
+        if floor + sum(m.value for m in stack(mods)) >= dc:
+            return (f"{actor.name} asks it plainly, and {target.name} is easily "
+                    f"persuaded.")
+        return ""
 
     def _haggle_job(self, intent: Intent, actor, target, mods, partial: dict, card,
                     value: int, basis: str, asks: str, now: int) -> Outcome:

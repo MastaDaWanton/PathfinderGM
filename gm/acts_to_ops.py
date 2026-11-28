@@ -94,6 +94,10 @@ class Row:
     # The skill a declared check is held to, when the engine's state decided it: words
     # said to an animal are its handling (`_to_an_animal`).
     skill: str = ""
+    # A walk to a kind the settlement lacks, with one that serves for it (`places.
+    # stands_in`): {"asked", "kind", "place"}. The turn is held and the question asked
+    # (`offered`), never walked unasked (owner ruling 2026-11-28, card 1).
+    offer: dict = field(default_factory=dict)
 
     def record(self) -> dict:
         out = {"act": self.act, "ops": list(self.ops)}
@@ -114,6 +118,8 @@ class Row:
             out["gesture"] = True
         if self.unheld:
             out["unheld"] = self.unheld
+        if self.offer:
+            out["offer"] = dict(self.offer)
         return out
 
 
@@ -400,7 +406,7 @@ def jobs_spoken(rows: list[Row], frame: dict | None, scene, *, ask=None) -> list
         if answer == "says what work they can do":
             said = got.get("work") if got.get("work") in jobs_mod.SAID else ""
             built = {"do": "offer", **({"work": said} if said else {})}
-        elif answer == "asks about the work":
+        elif answer == interpret.ASKS_ABOUT:
             # What the work is, what it pays, where it goes: the engine's answer, every
             # job this employer holds put to the player as the engine holds it.
             built = {"do": "offer"}
@@ -408,7 +414,7 @@ def jobs_spoken(rows: list[Row], frame: dict | None, scene, *, ask=None) -> list
             built = {"do": "accept", **({"job": named.id} if named else {})}
         elif answer == "turns it down" and offered:
             built = {"do": "decline", **({"job": named.id} if named else {})}
-        elif answer == "asks for more pay" and jobs_mod.priced_offer(scene, ref) is not None:
+        elif answer == interpret.HAGGLES and jobs_mod.priced_offer(scene, ref) is not None:
             # One request a sentence. Measured live 2026-10-27: "I tell the clerk a sword
             # like mine is worth more than a gold a day and ask for better pay" was read as a
             # talk AND a request; the request row had built its check, this talk row built
@@ -434,10 +440,13 @@ def jobs_spoken(rows: list[Row], frame: dict | None, scene, *, ask=None) -> list
             # a `request` for payment, and a Diplomacy roll for a favour (failed, "offers no
             # payment") stood beside the week of guard work the clerk put. The job is the
             # answer; the request roll for it goes.
+            # Nor asking to be hired, or for a favour (live on fix/pt-intent, her save:
+            # "I ask the clerk if there is any paid work" read `request, asks_for: hire`,
+            # and its refusal "does not hire out a sword" stood beside the clerk's offer):
+            # asking about work never rolls (the owner's plan, 2026-11-28).
             row.intents[:] = [i for i in row.intents
                               if not (i.get("op") == "check" and i.get("target") == ref
-                                      and (i.get("params") or {}).get("request")
-                                      == "payment")]
+                                      and (i.get("params") or {}).get("request"))]
         row.intents.append({"op": "job", "actor": pc.ref, "target": ref, "params": built,
                             "because": f"the player, to {who}: {answer}"})
         done.add(ref)
@@ -2379,7 +2388,43 @@ def _nowhere(row: Row, a: dict, scene, places) -> None:
     if head in DWELLINGS and (words[0] in _POSSESSIVE
                               or any(w.endswith(("'s", "s'")) for w in words[:-1])):
         return
+    # A kind this settlement does not have, with one that serves for it: asked, never
+    # walked unasked (owner ruling 2026-11-28, card 1). Playtest 2026-11-27 P28: "walk
+    # toward the tavern" in Vormoor, which has an inn and no tavern, found nowhere, the
+    # plan's walk to "the bar" was dropped, and she stood in the conversation unmoved.
+    here = str(getattr(scene, "at", "") or "")
+    instead = places_mod.stands_in(places, place, near=here)
+    if instead is not None:
+        kind, served = instead
+        if served.id == here:
+            # Standing in it already: the inn is where a village drinks, and the rest of
+            # the line is done here.
+            row.note = f"no {kind} here: {served.name}, where the party stands, serves"
+            return
+        row.offer = {"asked": place, "kind": kind, "place": served.name}
+        row.nowhere = (f"{_town_name(scene) or 'This place'} has no {kind}. "
+                       f"Go to {served.name} instead?")
+        return
     row.nowhere = "You don't know of anywhere called \"" + place + "\" here."
+
+
+def _town_name(scene) -> str:
+    """The settlement's own name, from the world (`residency._world`), or ""."""
+    from rules import residency
+
+    world = residency._world(None)
+    found = world.get(getattr(scene, "location_id", "")) if world is not None else None
+    return str(getattr(found, "name", "") or "")
+
+
+def offered(rows: list[Row]) -> dict:
+    """The first walk the turn holds to ask about (`Row.offer`), with its question, or
+    {}. Inform's "asking which do you mean" holds the whole command until it is answered
+    (Inform Recipe Book §6.17), and TADS 3 cancels the rest of a line when a command
+    fails (`cancelCmdLineOnFailure`): the deeds after the walk depend on where it ends,
+    so nothing of the line runs until the answer comes."""
+    row = next((r for r in rows if r.offer), None)
+    return dict(row.offer, question=row.nowhere) if row is not None else {}
 
 
 def _mine(words) -> bool:
@@ -4172,6 +4217,20 @@ def walk_in_place(raw, rows: list[Row], frame: dict | None, scene, places=(), *,
     moving = [(k, a) for k, a in enumerate(acts)
               if interpret.acting(a) and a.get("act") in interpret._MOVING_ACTS]
     inside_only = within and moving and all(inside_here(k, a) for k, a in moving)
+    # The place the line's own walk out goes to, found as the table found it: a plan that
+    # spent its travel on the fixture walks there instead. Live on fix/pt-intent (her save,
+    # 2026-11-28): "I go to the guild hall and approach the counter" — the table owed the
+    # travel to the guildhall, the plan wrote its one travel to "the counter", that was
+    # dropped here, and she stood in the market.
+    away = [places_mod.find(places, str(a.get("place") or ""), near=here)
+            for k, a in enumerate(acts)
+            if interpret.acting(a) and a.get("act") == "go" and a.get("place")
+            and not inside_here(k, a)] if places else []
+    away = [p for p in away if p is not None and p.id != here]
+    owed = away[0].name if away and not any(
+        _op(r) == "travel" and getattr(places_mod.find(
+            places, str((r.get("params") or {}).get("place") or "")), "id", None) == away[0].id
+        for r in raw) else ""
     out = []
     for r in raw:
         op = _op(r)
@@ -4182,6 +4241,13 @@ def walk_in_place(raw, rows: list[Row], frame: dict | None, scene, places=(), *,
                              f"inside the place")
             continue
         if within and op == "travel" and is_here(str(params.get("place") or "")):
+            if owed:
+                if notes is not None:
+                    notes.append(f"the plan's travel to {params.get('place')!r} goes to "
+                                 f"{owed}, where the words walk")
+                out.append(dict(r, params=dict(params, place=owed)))
+                owed = ""
+                continue
             if notes is not None:
                 notes.append(f"the plan's travel to {params.get('place')!r} dropped: the "
                              f"words walk inside the place")
