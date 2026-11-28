@@ -513,6 +513,11 @@ def _clip(tell: str, most: int = 200) -> str:
     return head[:head.rfind(" ")].rstrip(" ,;:") + "…" if " " in head else head
 
 
+# The engine ops that move things between hands (closed op names): their tells list goods.
+_GOODS_OPS = frozenset({"loot", "buy", "sell", "give", "take_off", "wear", "use_item",
+                        "craft", "harvest", "forage", "prospect", "gather"})
+
+
 def touch_from_outcomes(scene, outcomes, turn: int = 0) -> list[str]:
     """The engine's own tells land on the cards they concern, mechanically.
 
@@ -584,6 +589,13 @@ def touch_from_outcomes(scene, outcomes, turn: int = 0) -> list[str]:
                 if name and name in low:
                     named = True
                     break
+            if ambient(card) and str(getattr(o, "op", "") or "") in _GOODS_OPS:
+                # A list of things is no fact about a town's trouble: playtest 2026-11-27
+                # P45, "Purple Stapler strips Pipsen Duskwatch: … a cracked ceramic water
+                # jug …" hit two of Vormoor's forty-eight loose water-rights keys and was
+                # filed as the town's trouble, so the looter's and the looted's names became
+                # the card's identity words from then on.
+                continue
             if named or _hits(card, keyed) >= 2:
                 # The player's own deed with one of the card's people is their part in it
                 # (`took_part`); a key hit is only talk about it, and somebody else's deed
@@ -1031,7 +1043,7 @@ def _names_in(names, haystack: str) -> bool:
 
 
 def salience(scene, *, recent, player_text: str = "", tells=(),
-             turn: int = 0) -> list[tuple[int, list[str], Card]]:
+             turn: int = 0, lull: bool = False) -> list[tuple[int, list[str], Card]]:
     """Every live, visible card scored by how many of the scene's facts point at it.
 
     Ruskin's rule selection (Valve, GDC 2012), adopted whole: the score is the NUMBER
@@ -1061,6 +1073,7 @@ def salience(scene, *, recent, player_text: str = "", tells=(),
     window = " ".join(str(b) for b in list(recent or [])[-SCAN_BEATS:])
     now = " ".join([str(player_text or "")] + [str(t) for t in (tells or ())])
     out: list[tuple[int, list[str], Card]] = []
+    served = goal_cards(scene)
     for c in load(scene):
         if not c.live or c.secret:
             continue
@@ -1104,6 +1117,16 @@ def salience(scene, *, recent, player_text: str = "", tells=(),
                 and places_mod.location_of(c.place) == places_mod.location_of(here))
         if talk:
             why.append("talk")
+        if lull and ambient(c):
+            # A lull (`_gate`): the town's own trouble may happen in front of the player
+            # though nothing points at it — the owner's card 4, "make something
+            # interesting happen". Its own-settlement gate below still holds.
+            why.append("lull")
+        if c.id in served:
+            # It serves what the player's character is after (`Scene.goals`, read from play
+            # by the watcher; owner card 3, 2026-11-28). The GameMastery Guide's hook is
+            # the one tied to what moves the character (GMG p.28, p.61).
+            why.append("goal")
         # A quest is the player's own only once taken (`standing`); every quest card also
         # carries TAG_PLAY, so the tag alone made a scheme's unheard quest "own".
         own = (is_own(c) or (c.kind not in TASKS and c.is_(TAG_PLAY)) or present)
@@ -1149,10 +1172,11 @@ def salience(scene, *, recent, player_text: str = "", tells=(),
         if own:
             qualifies = bool(set(why) - {"quiet", "urgent"})
         else:
-            qualifies = "spoken" in why or "recent" in why or "talk" in why
+            qualifies = bool({"spoken", "recent", "talk", "goal", "lull"} & set(why))
         if qualifies:
             out.append((len(why), why, c))
-    out.sort(key=lambda t: (-t[0], -t[2].touched, t[2].id))
+    # What the player is after first, then the count (Ruskin's rule, below).
+    out.sort(key=lambda t: ("goal" not in t[1], -t[0], -t[2].touched, t[2].id))
     return out
 
 
@@ -1161,7 +1185,8 @@ APPROACHES_KEPT = 8
 
 
 def thread_to_pull(scene, *, recent, player_text: str = "", tells=(),
-                   turn: int = 0, world=None) -> dict | None:
+                   turn: int = 0, world=None, outcomes=None, news: bool = False
+                   ) -> dict | None:
     """The one open matter nearest to hand: the prose prompt's last block, and the
     facts `gm.narration.review` polices it with.
 
@@ -1179,16 +1204,282 @@ def thread_to_pull(scene, *, recent, player_text: str = "", tells=(),
     Now: a stranger is overheard or mentioned, never a cold open; somebody who knows the
     player greets them first; a player about their own business is left to it — the
     pull YIELDS, and the matter is not put in front of the model at all that beat.
+
+    And PACED, when the caller hands over the beat's `outcomes` (`note_pace`): a matter
+    the player did not ask for is pushed only on a lull and rarely (owner card 4,
+    2026-11-28). Playtest 2026-11-27: four of her beats — a victory lap, two loots, a
+    week's wage — carried a hook, a rumour or a notice about fines. `news` is the player
+    asking somebody here what is going on (`gm.interpret.asks_for_news`), and it always
+    answers. Without `outcomes` (the table's own tests) there is no pace to keep.
     """
+    gate, lull = None, False
+    if outcomes is not None:
+        quiet, natural = beat_kind(scene, outcomes)
+        pace = note_pace(scene, turn, quiet)
+        gate = _gate(scene, pace, turn, quiet=quiet, natural=natural)
+        lull = is_lull(pace, turn)
+    if news:
+        got = _news_pull(scene, player_text=player_text, turn=turn)
+        if got is not None:
+            return got
     ranked = salience(scene, recent=recent, player_text=player_text, tells=tells,
-                      turn=turn)
+                      turn=turn, lull=lull)
     # The best-scoring matter that can reach the player here. One that is not theirs and
     # has nobody here to carry it is passed over for the next (`_pull_one`).
     for _score, why, c in ranked:
-        got = _pull_one(scene, c, why, player_text=player_text, turn=turn, world=world)
+        got = _pull_one(scene, c, why, player_text=player_text, turn=turn, world=world,
+                        gate=gate)
         if got is not None:
             return got
     return None
+
+
+# --- the pace ---------------------------------------------------------------------------------
+#
+# Owner card 4 (2026-11-28): "rarely, on lulls, and never blunt". Left 4 Dead's Director
+# spawns its mobs only in Build Up (the Valve wiki's Director scripts; Booth, GDC 2009); the
+# Alexandrian's proactive node is for when play stalls. So a matter the player did not ask
+# for waits for LULL_BEATS quiet player turns in a row, and for PUSH_REST transcript entries
+# since the last push of ANY card: the per-card rest starts only when the prose is seen to
+# carry a card (`note_mentions`), so a pull the prose dropped was pulled again the next beat.
+# House numbers: no source gives one.
+LULL_BEATS = 3
+PUSH_REST = 24
+# The player's ops that leave a beat quiet: time passing, going somewhere, resting, a meal,
+# and the narrated-only turn. A closed list of engine op names, never the player's words.
+IDLE_OPS = frozenset({"narrate_only", "advance_time", "travel", "move", "rest", "eat",
+                      "drink", "leave_talk"})
+# The moments talk in town naturally reaches somebody: arriving, resting, eating or drinking
+# (Blades in the Dark's news comes in downtime; PF1e's Gather Information is done "at local
+# taverns, markets, and gathering places", CRB Diplomacy).
+NATURAL_OPS = frozenset({"travel", "rest", "eat", "drink"})
+# The approaches a push may take: something seen happening (a trouble shown, the giver
+# overheard at it, word sent, somebody known greeting the player). Never `go_between`:
+# "X mentions Y's trouble in passing" is the owner's blunt "someone mentions…".
+PUSHES = frozenset({"", "overheard", "greets", "sends_word"})
+# What the world does in a beat that fills it: a scheme's step, somebody arriving or
+# stepping in, a fight, an arrest. Measured live 2026-11-28 on her save: the scheme's news
+# of Morsel Duskwatch's death came on a wait. And what it does that does not: the comings
+# and goings of residents, a crowd thinning, a conversation ending, an effect running out.
+EVENT_OPS = frozenset({"scheme", "spawn", "introduce", "begin_encounter", "brawl", "arrest",
+                       "hazard", "surprise", "notice", "report", "bout"})
+AMBIENT_OPS = frozenset({"comings", "crowd", "talk", "effect_ended", "works"})
+
+
+def beat_kind(scene, outcomes) -> tuple[bool, bool]:
+    """(quiet, natural) for this beat, from the engine's outcomes and state only.
+
+    Quiet: no fight, nobody in conversation with the player, and every op the player's
+    side resolved is idle (`IDLE_OPS`). Natural: one of them arrived, rested, ate or drank
+    (`NATURAL_OPS`). A refusal is nothing happening."""
+    if getattr(scene, "in_encounter", False):
+        return False, False
+    pc = scene.pc() if hasattr(scene, "pc") else None
+    me = str(getattr(pc, "ref", "") or "")
+    actors = getattr(scene, "actors", {}) or {}
+    talking = any(not a.is_pc and a.has_state(states.TALKING) for a in actors.values())
+    done = [(str(getattr(o, "op", "") or ""), str(getattr(o, "actor", "") or ""))
+            for o in outcomes or () if str(getattr(o, "status", "") or "") != "refused"]
+    natural = any(op in NATURAL_OPS and who in ("", me) for op, who in done)
+    # The player's own ops must be idle; the world's (no actor: a travel, the clock, the
+    # residents) idle or ambient; and nothing of EVENT_OPS from anybody.
+    quiet = not talking and not any(
+        op in EVENT_OPS
+        or (who == me and op not in IDLE_OPS)
+        or (who == "" and op not in IDLE_OPS | AMBIENT_OPS) for op, who in done)
+    return quiet, natural
+
+
+def note_pace(scene, turn: int, quiet: bool) -> dict:
+    """Count this beat into `Scene.pace` once (a second call for the same turn reads it
+    back) and return it: {"turn", "quiet": quiet turns in a row, "pushed": last push}."""
+    pace = dict(getattr(scene, "pace", None) or {})
+    if int(pace.get("turn", -1)) != int(turn):
+        pace["quiet"] = int(pace.get("quiet", 0)) + 1 if quiet else 0
+        pace["turn"] = int(turn)
+        pace.setdefault("pushed", -PUSH_REST)
+        scene.pace = pace
+    return pace
+
+
+def is_lull(pace: dict, turn: int) -> bool:
+    """LULL_BEATS quiet player turns in a row, and PUSH_REST since the last push."""
+    return (int(pace.get("quiet", 0)) >= LULL_BEATS
+            and int(turn) - int(pace.get("pushed", -PUSH_REST)) >= PUSH_REST)
+
+
+def _gate(scene, pace: dict, turn: int, *, quiet: bool, natural: bool):
+    """The test a pull must pass before it is made (`_pull_one`), from the pace.
+
+    * a yield ("waits") and an answer — the player turned to the matter's person this
+      turn, or their own words named the matter — always pass;
+    * the player's own matter (a quest taken, their errand) passes on any quiet beat: a
+      push gate would starve it, but it never comes mid-beat about something else;
+    * talk in town passes at a natural moment or on a lull, outside the push rest;
+    * anything else is a push: a lull, outside the rest, by an approach that shows
+      something happening (`PUSHES`).
+    A push that passes is stamped, and the quiet count starts again."""
+    rest_ok = int(turn) - int(pace.get("pushed", -PUSH_REST)) >= PUSH_REST
+    lull = is_lull(pace, turn)
+
+    def gate(c: Card, how: str, answered: bool) -> bool:
+        if how == "waits" or answered:
+            return True
+        if standing(c) == OWN:
+            return quiet
+        if c.is_(TAG_RUMOUR):
+            ok = rest_ok and (natural or lull)
+        else:
+            ok = lull and how in PUSHES
+        if ok:
+            pace["pushed"], pace["quiet"] = int(turn), 0
+            scene.pace = dict(pace)
+        return ok
+    return gate
+
+
+def _raised(c: Card, scene, player_text: str) -> bool:
+    """Whether the player's own words this turn name the matter: two of its words (its
+    identity words, for a world trouble), or one of its people."""
+    text = str(player_text or "")
+    if not text.strip():
+        return False
+    names = _card_names(c, scene)
+    hits = _identity_hits(identity_keys(c, names), text) if ambient(c) else _hits(c, text)
+    return hits >= 2 or _names_in(names, text)
+
+
+# --- what the player is after (owner card 3: read from play only) ----------------------------
+
+GOALS_KEPT = 3
+
+
+def goal_cards(scene) -> set[str]:
+    """The cards some goal of the player's character is served by (`Scene.goals`)."""
+    return {str(cid) for g in (getattr(scene, "goals", None) or [])
+            if isinstance(g, dict) for cid in (g.get("serves") or [])}
+
+
+def set_goals(scene, goals, turn: int = 0) -> list[dict]:
+    """Replace the character's goals with a validated reading (`gm/watcher.py`): at most
+    GOALS_KEPT, each {"goal", "quote", "serves", "turn"}, serving live cards only."""
+    live = {c.id for c in load(scene) if c.live}
+    out = []
+    for g in goals or ():
+        text = " ".join(str((g or {}).get("goal") or "").split())
+        if not text:
+            continue
+        out.append({"goal": text, "quote": " ".join(str(g.get("quote") or "").split()),
+                    "serves": [str(x) for x in (g.get("serves") or []) if str(x) in live],
+                    "turn": int(g.get("turn") or turn)})
+    scene.goals = out[:GOALS_KEPT]
+    return scene.goals
+
+
+# --- "what's going on here?" always answers ---------------------------------------------------
+
+def _addressee(scene, player_text: str):
+    """The person the player's words this turn turn to, else the one person in
+    conversation with them; None."""
+    from . import hooks
+    from gm import interpret as _interpret
+
+    actors = getattr(scene, "actors", {}) or {}
+    reading = _interpret.reading_of(player_text) if player_text else None
+    if reading is not None and not reading.get("error"):
+        for _act, target in hooks.targets(reading):
+            ref = hooks.resolve_target(scene, None, target)
+            if ref in actors and not actors[ref].is_pc:
+                return actors[ref]
+    talking = [a for a in actors.values() if not a.is_pc and a.has_state(states.TALKING)]
+    return talking[0] if len(talking) == 1 else None
+
+
+def news_here(scene) -> list[Card]:
+    """The talk and the troubles of the settlement the party stands in: what somebody here
+    could tell the player when asked what is going on."""
+    town = places_mod.location_of(str(getattr(scene, "at", "") or ""))
+    out = []
+    for c in load(scene):
+        if not c.live or c.secret or not c.place:
+            continue
+        if places_mod.location_of(c.place) != town or not (c.is_(TAG_RUMOUR) or ambient(c)):
+            continue
+        if c.is_(TAG_RUMOUR) and ships_mod.vessel_of(c.place):
+            continue
+        out.append(c)
+    return out
+
+
+def _news_pull(scene, *, player_text: str, turn: int) -> dict | None:
+    """The answer to "what's going on around here?" asked of somebody here: the matter of
+    this settlement they would know — one serving what the player is after first, then
+    talk in town not yet heard, then the one told longest ago — told by them (`approach`
+    "told", folded into their reply by `gm.planned`). Witcher 3's boards and talk are the
+    player's pulls; PF1e's gathered rumours are a town's common talk (CRB Diplomacy, DC 10
+    "most commonly known facts or rumors"). Answered without a roll: a house call."""
+    who = _addressee(scene, player_text)
+    if who is None or not str(who.name or "").strip():
+        return None
+    served = goal_cards(scene)
+    picks = [((c.id not in served, not (c.is_(TAG_RUMOUR) and not c.mentioned),
+               int(c.mentioned or 0), c.id), c) for c in news_here(scene)]
+    if not picks:
+        return None
+    c = min(picks, key=lambda t: t[0])[1]
+    # Told is carried: asked again, the next matter answers. Live 2026-11-28 on her save:
+    # asked twice, the clerk told "What is wrong in Vormoor" twice, since the prose never
+    # names a card's identity words for `note_mentions` to mark it.
+    c.mentioned = int(turn)
+    _store(scene, c)
+    fact = _ambient_fact(c) if ambient(c) else (c.facts[0] if c.facts else "")
+    names = _card_names(c, scene)
+    out = {"id": c.id, "title": c.title, "kind": c.kind, "fact": fact,
+           "keys": identity_keys(c, names), "people": names, "why": ["asked"],
+           "since": int(turn) - int(c.mentioned or c.touched or 0), "urgent": False,
+           "standing": standing(c), "approach": "told",
+           "carrier": {"ref": who.ref, "name": who.name},
+           "text": (f"STILL OPEN, NEAREST TO HAND (the player asked {who.name} what is going "
+                    f"on here; {who.name} tells of it as it touches them, in their own words, "
+                    f"and never resolves it): {c.title}" + (f" — {fact}" if fact else "")
+                    + ".")}
+    if ambient(c):
+        out.update(ambient=True, shown=list(c.shown), stage=stage_of(scene, c))
+    return out
+
+
+# A town's trouble moves offscreen with the world's days (Blades' faction clocks, Dungeon
+# World's grim portents): one step every STAGE_DAYS since the card opened, never past one
+# short of its end — the clock shows how far it has got, and settling it is play's. Read
+# off the clock and the card, never stored: nothing here ticks a second clock beside
+# `touch`. Words, never numbers, for the slot. House pacing; the export says only that
+# these troubles "simmer".
+STAGE_DAYS = 3
+STAGE_WORDS = (
+    "it is still words: a remark, a look, somebody turned away",
+    "somebody has done something about it: a thing taken or kept back, a door shut on "
+    "somebody, a price or a fine demanded",
+    "it is out in the open now: people take sides where others can see, voices are "
+    "raised, a crowd gathers to watch",
+    "it is close to breaking: people of both sides square up, and somebody is told to "
+    "leave or else",
+)
+
+
+def stage_of(scene, c: Card) -> str:
+    """How far a world trouble has got, in words (`STAGE_WORDS`)."""
+    now = int(getattr(scene, "clock_minutes", 0) or 0)
+    days = max(0, now - int(c.opened_at or 0)) // (24 * 60)
+    top = max(0, min(len(STAGE_WORDS), int(c.clock_max or CLOCK_DEFAULT)) - 1)
+    return STAGE_WORDS[min(top, max(int(c.clock or 0), days // STAGE_DAYS))]
+
+
+def _ambient_fact(c: Card) -> str:
+    """A world trouble's own words for it: the earliest fact that says more than the title
+    and names a cause rather than a mood (`_pull_one` says why)."""
+    title = " ".join(c.title.lower().split()).rstrip(".")
+    more = [f for f in c.facts if " ".join(f.lower().split()).rstrip(".") != title]
+    return next((f for f in more if not _MOOD_WORD.search(f)), more[0] if more else "")
 
 
 # The approaches that need the matter's own person standing here to carry it.
@@ -1271,10 +1562,12 @@ def _head(c: Card, why, fact: str, stands: str, giver_name: str = "") -> str:
     if stands == SITUATION and ambient(c):
         # Shown as one thing here, never as a mood: the owner, 2026-11-21, "please tell me
         # what is happening that creates this tension instead of the general dilemma".
+        # 2026-11-28 (owner card 4): an incident with people at it, never a notice.
         return ("STILL OPEN, NEAREST TO HAND (a trouble of this place, not a task of the "
-                "player's — if it fits, show ONE thing of it seen or heard right here, "
-                "an object, a mark or a sound, never a feeling in the air, and never "
-                f"resolve it): {c.title}" + (f" — {fact}" if fact else "") + "." + quiet)
+                "player's — if it fits, show something of it HAPPENING right here, people "
+                "of the place at it and how it ends or is left, never a notice or a "
+                f"feeling in the air, and never resolve it): {c.title}"
+                + (f" — {fact}" if fact else "") + "." + quiet)
     if stands == SITUATION:
         return ("STILL OPEN, NEAREST TO HAND (a matter of the world here, not a task of the "
                 "player's — let it show where it fits as something seen or heard, never as "
@@ -1301,7 +1594,8 @@ def _names_the_pc(scene, fact: str) -> bool:
     return any(re.search(rf"\b{re.escape(w)}\b", str(fact or "")) for w in words)
 
 
-def _pull_one(scene, c: Card, why, *, player_text: str, turn: int, world) -> dict | None:
+def _pull_one(scene, c: Card, why, *, player_text: str, turn: int, world,
+              gate=None) -> dict | None:
     """The pull for one card, or None when it cannot reach the player here.
 
     A matter that is not the player's own reaches them only through somebody: its own
@@ -1310,7 +1604,15 @@ def _pull_one(scene, c: Card, why, *, player_text: str, turn: int, world) -> dic
     to carry it there is no pull at all — measured on the owner's 0.2.21 save, rows 90
     and 137: the pull fired `go_between` in an empty field, the beat had nobody to put
     the word in the mouth of, and the planned slot put the matter in the player's head
-    ("You keep the goal of finding Tanna Ashbourne's lost Coldwood in mind")."""
+    ("You keep the goal of finding Tanna Ashbourne's lost Coldwood in mind").
+
+    `gate(card, approach, answered)` is the pace (`_gate`), asked before anything is
+    recorded on the card; None lets every pull through."""
+    raised = _raised(c, scene, player_text)
+
+    def passes(how: str, answered: bool = False) -> bool:
+        return gate is None or gate(c, how, answered or raised)
+
     names = _card_names(c, scene)
     stands = standing(c)
     open_objective = next((str(o.get("text", "")) for o in c.objectives
@@ -1342,16 +1644,14 @@ def _pull_one(scene, c: Card, why, *, player_text: str, turn: int, world) -> dic
             # And one that names a cause rather than a mood: the slot's ask becomes its
             # answer, and "Tension in Fizspark currently sits at a simmer" handed to it is
             # the owner's sentence half-written. The first fact when every one is a mood.
-            title = " ".join(c.title.lower().split()).rstrip(".")
-            more = [f for f in c.facts if " ".join(f.lower().split()).rstrip(".") != title]
-            fact = next((f for f in more if not _MOOD_WORD.search(f)), more[0] if more else "")
+            fact = _ambient_fact(c)
     since = int(turn) - int(c.mentioned or c.touched or 0)
     out = {"id": c.id, "title": c.title, "kind": c.kind, "fact": fact,
            "keys": identity_keys(c, names), "people": names, "since": since,
            "urgent": "urgent" in why and stands == OWN, "why": why, "standing": stands,
            "text": _head(c, why, fact, stands)}
     if ambient(c):
-        out.update(ambient=True, shown=list(c.shown))
+        out.update(ambient=True, shown=list(c.shown), stage=stage_of(scene, c))
     from . import hooks
     from . import residency
 
@@ -1367,10 +1667,11 @@ def _pull_one(scene, c: Card, why, *, player_text: str, turn: int, world) -> dic
         if places_mod.setting_of(str(getattr(scene, "at", "") or "")) == "under":
             return None
     if c.is_(TAG_RUMOUR):
-        return _rumour_pull(scene, c, out, player_text)
+        got = _rumour_pull(scene, c, out, player_text)
+        return got if got is not None and passes("go_between") else None
     giver = hooks.giver_of(scene, c)
     if giver is None:
-        return out if mine else None
+        return out if mine and passes("") else None
     # The player's words, as the interpreter read them this turn — a cache lookup, the
     # reading already made for the plan (gm/interpret.py). Imported here: rules reads gm
     # only inside a function (the precedent is `Engine`'s own reading of it).
@@ -1385,11 +1686,11 @@ def _pull_one(scene, c: Card, why, *, player_text: str, turn: int, world) -> dic
     if state == hooks.ELSEWHERE and not ing["hook"]:
         # A situation whose person is not here, and who wants nothing of the player:
         # nobody to send word or to mention them. The matter alone, as it always was.
-        return out if mine else None
+        return out if mine and passes("") else None
     how = hooks.approach(ing["to_player"]["relationship"], state, c, turn=turn,
                          rest=REST_TURNS)
     if not how:
-        return out if mine else None
+        return out if mine and passes("") else None
     here = getattr(scene, "actors", {}) or {}
     giver_here = giver.ref in here and not giver.has_state("state.hidden")
     carrier = None
@@ -1406,6 +1707,13 @@ def _pull_one(scene, c: Card, why, *, player_text: str, turn: int, world) -> dic
 
         if places_mod.setting_of(str(getattr(scene, "at", "") or "")) != "in":
             return None     # no runner finds the player out on open ground
+    # Asked, this turn: the player's words turned to the giver. "Asked" from a conversation
+    # that merely stays open is not the player asking — his Glowvine errand was put to him
+    # by Maren on three of four waits for somebody else (audit 2026-11-27 §4).
+    turned = how == "asked" and any(hooks.resolve_target(scene, None, t) == giver.ref
+                                    for _a, t in hooks.targets(reading))
+    if not passes(how, turned):
+        return None
     if not mine:
         out["text"] = _head(c, why, fact, stands, ing["giver"].get("name", ""))
     first = not c.approaches and how != "waits"

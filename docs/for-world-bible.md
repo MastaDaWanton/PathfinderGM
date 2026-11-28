@@ -1823,3 +1823,35 @@ settlements where the faction acts, and optionally `unwelcome_in: [entity id, �
 
 Every conflict row carries `held_in` with at least one id that resolves to a NATION or
 SETTLEMENT in the export, on all three fixture worlds.
+## 39. A settlement's trouble written as its own, with sides, places and incidents
+
+*Asked 2026-11-28 (feat/pt-hooks; docs/research/2026-11-28-pt-hooks.md). Optional: without
+it this app shows a town's trouble as an incident built from the one cause phrase the
+card carries ("over water rights"), which is how every world plays from this lane on. If
+another lane took 38 the same day, renumber this one.*
+
+Playtest 2026-11-27. Every town's strain card in her save is the same seven sentences with
+the cause swapped in: "Ongoing friction over X. Simmering, not yet at open conflict. Low to
+moderate, but capable of flaring during trade disputes. X's deepest ongoing friction is
+over …, a dispute that shapes local politics more than any formal law does. Tension in X
+currently sits at a simmer …". Counted on her save: 96 world cards, the strains all one
+template; only the cause differs. The app throws six of the seven sentences away as mood,
+so a town's trouble reaches play as a cause and nothing else — and both her water-rights
+beats came back as a notice about fines.
+
+**Shape.** On each settlement's strain card (or its `Tension` facts), beside the cause:
+
+- `sides`: the two (or three) parties by the world's own names — a family, a guild, the
+  reeve, the mill — with one line each of what they want;
+- `where`: the place in the settlement where it shows (the well, the toll bridge, the
+  market cross), by the settlement's own place names;
+- `incidents`: three to five one-sentence things that happen because of it, written for
+  this town, concrete and witnessable (who does what to whom, never a mood or a notice),
+  escalating from words to deeds.
+
+Words, not numbers. No two settlements share an incident sentence.
+
+### Done when
+
+No two settlements of an export share a strain sentence other than their names, and every
+settlement with a strain names its sides and at least three incidents.

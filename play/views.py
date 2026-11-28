@@ -5920,10 +5920,19 @@ def _finish(c, agent, resolution, narration, player_input, plan, hand_over=True,
 
         pull = None
         if not c.scene.in_encounter:
+            # Paced by the beat's own outcomes (`cards.note_pace`), and answering at once
+            # when the player asked somebody what is going on (gm/news.py) — asked only
+            # when this settlement has something to tell.
+            from gm import news as news_mod
+
+            asked = bool(cards_mod.news_here(c.scene)) and news_mod.asks_for_news(
+                getattr(agent, "reading", None))
             pull = cards_mod.thread_to_pull(
                 c.scene, recent=[b["text"] for b in c.transcript[-4:]],
                 player_text=player_input, tells=[o.tell for o in outcomes],
-                turn=len(c.transcript))
+                turn=len(c.transcript), outcomes=list(resolution.outcomes), news=asked)
+        else:
+            cards_mod.note_pace(c.scene, len(c.transcript), False)   # a fight is no lull
         # The purchase the counter's screen opens for after this beat, if any: the review
         # holds the prose to leaving it unsettled (narration.hands_over_goods).
         # Every declared purchase, whether or not a counter opens: nothing is bought in

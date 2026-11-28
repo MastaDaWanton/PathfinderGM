@@ -326,6 +326,11 @@ class Campaign:
                 "guarded_finds": [dict(g) for g in self.scene.guarded_finds],
                 "cards": [dict(c) for c in self.scene.cards],
                 "said": dict(self.scene.said),
+                # The hooks' pace and the character's goals (`rules/cards.py`), written only
+                # once play has made them: a save from before them round-trips unchanged
+                # (tests/test_s4_state_and_arrival.py holds the owner's saves to that).
+                **({"pace": dict(self.scene.pace)} if self.scene.pace else {}),
+                **({"goals": [dict(g) for g in self.scene.goals]} if self.scene.goals else {}),
                 "routed_xp": [dict(r) for r in self.scene.routed_xp],
                 "agreements": list(self.scene.agreements),
                 "population": self.scene.population,
@@ -547,6 +552,8 @@ class Campaign:
             # Absent in saves written before the pools were walked: an empty record
             # means the first line of each pool is next, which is where a new campaign
             # starts too.
+            pace=dict(s.get("pace") or {}),
+            goals=[dict(g) for g in (s.get("goals") or []) if isinstance(g, dict)],
             said={k: v for k, v in (s.get("said") or {}).items()
                   if k not in ("routed_xp", "agreements")},
             # Their own fields since 2026-09-25; a save written before carries them in

@@ -451,6 +451,13 @@ class Scene:
     # remembered it had been said. Kept on the scene so a reload does not reset the
     # walk and hand the player the first line again.
     said: dict = field(default_factory=dict)
+    # How the hooks are paced (`cards.note_pace`): {"turn", "quiet", "pushed"} — the quiet
+    # player turns in a row and when a matter was last pushed at the player unasked. The
+    # 2026-11-27 playtest: four of her beats about a loot, a lap and a wage carried a hook.
+    pace: dict = field(default_factory=dict)
+    # What the player's character is after, read from play (`gm/watcher.py` goals, owner
+    # card 3 of 2026-11-28): [{"goal", "quote", "serves": [card ids], "turn"}], at most three.
+    goals: list = field(default_factory=list)
     # Two records that lived in `said` beside the narrator's line rotation until
     # 2026-09-25, in a dict with no schema: what a routed crowd still owes in experience
     # (paid when the fight settles, `_rout` → `_settle_xp`), and the payments agreed in

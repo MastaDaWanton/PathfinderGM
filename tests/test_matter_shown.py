@@ -61,7 +61,8 @@ def test_the_trouble_is_asked_for_as_one_thing_here_shown_by_demonstration():
             "standing": "situation", "ambient": True, "shown": []}
     first = planned.matter_slot(pull)
     assert first["shows"] and first["not_own"] == pull["title"]
-    assert "ONE thing" in first["say"] and "PEOPLE HERE NOW" in first["say"]
+    # Since 2026-11-28 (owner card 4) an incident happening, people at it, never a notice.
+    assert "HAPPENING" in first["say"] and "PEOPLE HERE NOW" in first["say"]
     assert "HOW A TROUBLE IS SHOWN" in first["say"]
     # The ask itself never says the word it is trying to keep off the page.
     assert not re.search(r"tension|in the air|palpable", first["say"], re.I)

@@ -85,6 +85,7 @@ _GARNISHED: set[tuple[str, str]] = set()
 # purpose: a restart firing one look early is harmless.
 _LAST_LOOK: dict[str, int] = {}
 _LAST_CARD_LOOK: dict[str, int] = {}
+_LAST_GOAL_LOOK: dict[str, int] = {}
 
 
 def _reset() -> None:
@@ -96,6 +97,7 @@ def _reset() -> None:
         _GARNISHED.clear()
         _LAST_LOOK.clear()
         _LAST_CARD_LOOK.clear()
+        _LAST_GOAL_LOOK.clear()
 
 
 # --- kick: decide what the watcher should look at, in the request thread ---------------
@@ -219,6 +221,17 @@ def _jobs_for(c) -> list[dict]:
             "recent": _what_happened(c),
             "known": frozenset(known),
         })
+
+    # What the character is after (`_propose_goals`), from the player's own lines.
+    since = _LAST_GOAL_LOOK.get(c.id, _LAST_LOOK[c.id])
+    if turns - since >= GOAL_TURNS_BETWEEN_LOOKS:
+        lines = _player_lines(c)
+        if lines:
+            _LAST_GOAL_LOOK[c.id] = turns
+            jobs.append({"job": "goals", "campaign": c.id, "turn": len(c.transcript),
+                         "lines": lines, "cards": _goal_cards(c),
+                         "goals": [dict(g) for g in getattr(c.scene, "goals", None) or []],
+                         "known": frozenset(known)})
     return jobs
 
 
@@ -361,6 +374,7 @@ def _work(jobs: list[dict]) -> None:
         try:
             proposal = (_propose_garnish(job, cfg) if job["job"] == "garnish"
                         else _propose_cards(job, cfg) if job["job"] == "cards"
+                        else _propose_goals(job, cfg) if job["job"] == "goals"
                         else _propose_undercurrent(job, cfg))
         except Exception:  # noqa: BLE001 - logged with the traceback below
             # Said, not swallowed: a bug in a proposer read as a model with nothing to
@@ -853,6 +867,8 @@ def drain(c) -> bool:
                 changed = _apply_garnish(c, p) or changed
             elif p["job"] == "cards":
                 changed = _apply_cards(c, p) or changed
+            elif p["job"] == "goals":
+                changed = _apply_goals(c, p) or changed
             else:
                 changed = _apply_undercurrent(c, p) or changed
         except Exception:
@@ -1081,4 +1097,145 @@ def _apply_undercurrent(c, p: dict) -> bool:
     # concluding "a major storyline or an important accomplishment", never for a GM's
     # thread being moved. Before this a ledger held one advance and one ending per thread
     # (the owner's 0.2.25 save had been paid 1,700 XP for one note rewritten seven times).
+    return True
+
+
+# --- what the player's character is after, read from play (owner card 3, 2026-11-28) -----
+#
+# The playtest of 2026-11-27: she said it outright — "can you line up another fight for
+# me? I want to become the champion", "I want to register to be an adventurer" — and
+# nothing kept it, so no hook was ever chosen for it. The owner's card: goals are read FROM
+# PLAY only, never asked at creation. PaSSAGE (Thue et al., AIIDE 2007) models the player
+# from what they do and picks the next encounter by it; the GameMastery Guide ties the hook
+# to what moves the character (GMG p.28, p.61). So every GOAL_TURNS_BETWEEN_LOOKS turns the
+# watcher reads the player's own last lines and says what the character is plainly after,
+# each goal resting on the player's own words, and which live cards would move it. Code
+# validates the quote against the lines, the names against the world, the ids against the
+# cards. The goals steer the pull only (`cards.salience`); they are never shown as goals.
+GOAL_TURNS_BETWEEN_LOOKS = 4
+GOAL_LINES_READ = 8
+GOAL_LEN = (6, 90)
+QUOTE_MIN = 6
+GOAL_CARDS = 12
+
+
+def _player_lines(c, most: int = GOAL_LINES_READ) -> list[str]:
+    """The player's own last lines, oldest first: never Continue, never a /gm aside."""
+    from .prompts import CARRY_ON
+
+    out = []
+    for b in reversed(list(getattr(c, "transcript", None) or [])):
+        if b.get("who") != "player":
+            continue
+        text = " ".join(str(b.get("text") or "").split())
+        if not text or text == CARRY_ON or text.startswith("/"):
+            continue
+        out.append(text[:300])
+        if len(out) >= most:
+            break
+    return list(reversed(out))
+
+
+def _goal_cards(c) -> list[dict]:
+    """The live cards a goal could be served by: anything but a world trouble or a secret,
+    the most recently touched first."""
+    from rules import cards as cards_mod
+
+    live = [k for k in cards_mod.load(c.scene)
+            if k.live and not k.secret and not cards_mod.ambient(k)]
+    live.sort(key=lambda k: -int(getattr(k, "touched", 0) or 0))
+    return [{"id": k.id, "title": k.title} for k in live[:GOAL_CARDS]]
+
+
+def goals_schema(job: dict) -> dict:
+    ids = [k["id"] for k in job.get("cards") or []]
+    serves = ({"type": "array", "maxItems": 3, "items": {"type": "string", "enum": ids}}
+              if ids else {"type": "array", "maxItems": 0,
+                           "items": {"type": "string", "maxLength": 1}})
+    return {"type": "object", "required": ["goals"], "properties": {
+        "goals": {"type": "array", "maxItems": 3, "items": {
+            "type": "object", "required": ["goal", "quote", "serves"],
+            "properties": {"goal": {"type": "string", "maxLength": GOAL_LEN[1] + 10},
+                           "quote": {"type": "string", "maxLength": 160},
+                           "serves": serves}}}}}
+
+
+def _propose_goals(job: dict, cfg: dict) -> dict | None:
+    lines = "".join(f"- {x}\n" for x in job.get("lines") or [])
+    held = "".join(f"- {g['goal']} (from: \"{g.get('quote', '')}\")\n"
+                   for g in job.get("goals") or [])
+    deck = "".join(f"- [{k['id']}] {k['title']}\n" for k in job.get("cards") or [])
+    data = _ask(
+        [{"role": "system", "content": _SYSTEM},
+         {"role": "user", "content":
+             "What the player wrote for their character, oldest first:\n" + (lines or "- nothing\n")
+             + "\nWhat the character was already after:\n" + (held or "- nothing yet\n")
+             + "\nThe matters on the table:\n" + (deck or "- none\n")
+             + "\nSay what the character is plainly after: a goal the player's own words "
+               "state or plainly work toward (to win a title, join a guild, find someone, "
+               "earn enough for something). Not what somebody else wants of them, not a "
+               "step they have already finished, not a passing want like a meal. Keep a "
+               "goal still held; leave out one plainly done or given up. For each: the goal "
+               "in a few plain words, the player's exact words it rests on, copied from "
+               "the lines above, and the ids of any matters on the table that would move "
+               "it forward. At most three; none is a fine answer.\n"
+               "Rules: no numbers, and no name that does not appear above.\n"
+               'Answer JSON: {"goals": [{"goal": "...", "quote": "...", "serves": ["id"]}]}'}],
+        cfg, schema=goals_schema(job))
+    if not isinstance(data, dict):
+        return None
+    goals = _valid_goals(data.get("goals"), job)
+    if goals is None:
+        return None
+    return {"job": "goals", "campaign": job["campaign"], "turn": job.get("turn", 0),
+            "goals": goals}
+
+
+def _plain(text: str) -> str:
+    return " ".join(re.sub(r"[^a-z0-9' ]+", " ", str(text or "").lower()).split())
+
+
+def _valid_goals(raw, job: dict) -> list[dict] | None:
+    """The goals that rest on the player's own words, or None when the answer was not a
+    list. A goal whose quote is not the player's (in the lines read, or the quote an earlier
+    reading kept), carries a digit, or names somebody the world does not know is dropped."""
+    if not isinstance(raw, list):
+        return None
+    said = [_plain(x) for x in job.get("lines") or []]
+    kept = {_plain(g.get("quote")) for g in job.get("goals") or [] if g.get("quote")}
+    ids = {k["id"] for k in job.get("cards") or []}
+    known = set(job.get("known") or ())
+    known |= {w for line in job.get("lines") or [] for w in re.findall(r"[A-Z][A-Za-z'-]+", line)}
+    out = []
+    for g in raw[:3]:
+        if not isinstance(g, dict):
+            continue
+        goal = " ".join(str(g.get("goal") or "").split()).rstrip(".")
+        quote = " ".join(str(g.get("quote") or "").split()).strip("\"'“”")
+        q = _plain(quote)
+        if not (GOAL_LEN[0] <= len(goal) <= GOAL_LEN[1]) or re.search(r"[0-9]", goal):
+            continue
+        if len(q) < QUOTE_MIN or not (any(q in s for s in said) or q in kept):
+            continue
+        if narration_mod.invented_names(f"They say: {goal[:1].lower() + goal[1:]}", known):
+            continue
+        if any(_plain(goal) == _plain(o["goal"]) for o in out):
+            continue
+        out.append({"goal": goal, "quote": quote, "serves": [
+            str(x) for x in (g.get("serves") or []) if str(x) in ids][:3]})
+    if raw and not out:
+        return None                   # nothing that held: what was held stays
+    return out
+
+
+def _apply_goals(c, p: dict) -> bool:
+    """The character's goals, replaced by the reading (`cards.set_goals`)."""
+    from rules import cards as cards_mod
+
+    was = [dict(g) for g in getattr(c.scene, "goals", None) or []]
+    now = cards_mod.set_goals(c.scene, p.get("goals") or [], turn=int(p.get("turn") or 0))
+    if [(g["goal"], g["serves"]) for g in now] == [(g.get("goal"), g.get("serves")) for g in was]:
+        return False
+    c.turn_log.append({"kind": "watcher", "did": "goals",
+                       "goals": [{"goal": g["goal"], "serves": g["serves"]} for g in now]})
     return True
