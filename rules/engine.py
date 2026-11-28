@@ -44356,8 +44356,11 @@ class Engine:
                 from . import names as names_mod
 
                 if from_entity_id:
-                    actor.appearance = names_mod.resident_appearance(self.world,
-                                                                     from_entity_id)
+                    # Their people's body, their own details and the world's phrase as
+                    # one of them (owner's note 8, playtest 2026-11-27).
+                    actor.appearance = names_mod.person_face(
+                        self.world, self.scene.location_id, actor,
+                        entity_id=from_entity_id, scene=self.scene)
                     actor.true_name = actor.name
                 elif not actor.true_name and _a_person(
                         getattr(actor, "from_template", "") or template):

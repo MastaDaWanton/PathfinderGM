@@ -1033,21 +1033,15 @@ def _stand_up(engine, doc: dict, label: str, words, *, zone: str, row: dict | No
         template = npcs.block_for(eid, words, level, name)
         actor = instantiate(template, scene=scene, name=name, world_entity_id=eid)
         actor.true_name = name
-        own = names_mod.resident_appearance(world, eid)
-        actor.appearance = own or names_mod.face_of(world, scene.location_id, actor,
-                                                    ref=actor.ref or eid, scene=scene)
+        # Their people (from their own Identity), body and details, with the world's
+        # Appearance phrase as one detail (owner's note 8, playtest 2026-11-27).
+        actor.appearance = names_mod.person_face(world, scene.location_id, actor,
+                                                 entity_id=eid, ref=actor.ref or eid,
+                                                 scene=scene)
         scene.arrive(actor, zone=zone, source=f"start:{doc['id']}")
         speak_for(scene, eid)
         rec = population.note(scene, label, body=actor.appearance)
         rec["ref"] = actor.ref
-        # A world character's people is the one their own Identity names; their face is
-        # their own Appearance and is not touched (item 10, 2026-09-30).
-        from . import person_words
-
-        pid = person_words.resident_people(world, eid)
-        if pid:
-            actor.world_people_id = pid
-            actor.heritage = person_words.people_name(world, pid) or actor.heritage
     else:
         from . import person_words
 

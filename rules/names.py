@@ -256,6 +256,102 @@ def resident_appearance(world, entity_id: str | None) -> str:
     return str(getattr(ent, "facts", {}).get("Appearance", "") or "").strip()
 
 
+def person_face(world, location_id: str | None, actor, *, entity_id: str = "",
+                people_id: str = "", ref: str = "", scene=None, own: str | None = None) -> str:
+    """The face of a person about to be made real, with their people recorded on `actor`
+    (`world_people_id`, `heritage`). The one door for a world resident (`entity_id`) and
+    for anyone else the scene promotes — a crowd's picked-out member passes `people_id`
+    when the words named one, or nothing for the town's own.
+
+    Owner's note 8, playtest 2026-11-27: Ruska Duskwatch and Maren Duskwatch wore the one
+    string "has a voice that carries over any crowd without visible effort", and asked
+    twice what Ruska looks like, /gm had nothing else to say. A resident's Appearance fact
+    was the WHOLE face, and the Aurvantis export ships 6 such phrases over 256 people,
+    every one a mannerism or a dress note, never a body. So a resident's people comes from
+    their own Identity (Ruska is a Tengu, not her fixer block's "human"), the face is that
+    people's body and the person's own details (`appearance_for`), and the world's phrase
+    is kept as one of those details: the world's word on them is never dropped, it is
+    only no longer all there is. A resident whose Identity names no people the world
+    ships gets their own details and the phrase, and no people's body guessed for them.
+
+    The rules `race` is left alone: it is the stat block's rules term, and the world's
+    people is `world_people_id` / `heritage` (`person_words.settle_people`)."""
+    from . import bestiary, faces as faces_mod, person_words
+
+    ref = ref or str(getattr(actor, "ref", "") or "") or str(entity_id or "")
+    try:
+        ent = world.get(entity_id) if entity_id and world is not None else None
+    except Exception:  # noqa: BLE001 — a keeper's synthetic `keeper:<place>` is nobody
+        ent = None
+    # Only a world CHARACTER is a resident, and a person because the world says so,
+    # whatever block they wear (Cordran Ironvale, a Half-Elf, was cast on a goblin pilot's
+    # numbers). Anyone else is a person only by `has_a_people`: a wolf given a town's id by
+    # mistake gets no face (critic pass, 2026-11-28).
+    resident = str(getattr(ent, "kind", "") or "").upper() == "CHARACTER"
+    if not resident and actor is not None and not bestiary.has_a_people(actor):
+        return ""
+    # A people already settled on the actor (a grant, `person_words.settle_people`) is
+    # kept over the town's: Quin was promised as "a human woman" before she was minted.
+    pid = people_id or (person_words.resident_people(world, entity_id) if resident
+                        else (str(getattr(actor, "world_people_id", "") or "")
+                              or face_people(world, location_id)[0]))
+    seen = faces_mod.seen_in(scene, but=actor) if scene is not None and own is None else None
+    if pid:
+        if actor is not None:
+            actor.world_people_id = pid
+            actor.heritage = person_words.people_name(world, pid) or actor.heritage
+        face = appearance_for(world, location_id, people_id=pid, ref=ref, own=own, seen=seen)
+    else:
+        face = own if own is not None else faces_mod.details_for("", ref, location_id, seen)
+    return with_detail(face, resident_appearance(world, entity_id) if resident else "")
+
+
+def redress_residents(scene, world) -> list[str]:
+    """On load: a resident an older build dressed in their bare Appearance phrase gets the
+    whole face (`person_face`), which keeps that phrase, so nothing the page already said
+    is contradicted. Returns the refs redressed. Measured on the owner's 2026-11-27 save:
+    Ruska (c18) and Maren (c20) wore the same phrase and nothing else; a save with no such
+    person is untouched."""
+    done = []
+    for ref, actor in (getattr(scene, "people", None) or {}).items():
+        eid = str(getattr(actor, "world_entity_id", "") or "")
+        phrase = resident_appearance(world, eid)
+        if getattr(actor, "is_pc", False) or not phrase \
+                or str(getattr(actor, "appearance", "") or "").strip() != phrase:
+            continue
+        face = person_face(world, getattr(scene, "location_id", None), actor,
+                           entity_id=eid, ref=ref, scene=scene)
+        if face:
+            actor.appearance = face
+            done.append(ref)
+    return done
+
+
+def with_detail(face: str, phrase: str) -> str:
+    """`face` with the world's `phrase` as its last detail. It takes the place of the
+    drawn MARK (`faces.MARK`, a set comparison), so the line stays three things long
+    (`faces.details_for`) and the world's "carries an old scar earned young" (43 of
+    Aurvantis's 256) never sits beside a drawn scar. Where no mark was drawn, the last
+    drawn detail gives way."""
+    phrase = " ".join(str(phrase or "").split()).rstrip(".")
+    face = str(face or "").strip()
+    if not phrase:
+        return face
+    if not face:
+        return phrase[:1].upper() + phrase[1:] + "."
+    from . import faces as faces_mod
+
+    # The person's own sentence: the last one after the people's label, or all of a face
+    # with no label (a resident with no people), or the one sentence a bodiless people's
+    # "Nirkor: …" carries.
+    details = (faces_mod.own_details(face) or face.partition(": ")[2]) if ": " in face \
+        else face
+    parts = details.rstrip(".").split("; ")
+    marks = {m.lower() for m in faces_mod.MARK}
+    kept = [p for p in parts if p.lower() not in marks][:2] if len(parts) > 2 else parts[:2]
+    return face[: len(face) - len(details)] + "; ".join(kept + [phrase]) + "."
+
+
 # --- a person's label as the engine prints it ------------------------------------------
 #
 # Measured live 2026-09-29 (G3): the engine's own tell read "You leave man mid-sentence",

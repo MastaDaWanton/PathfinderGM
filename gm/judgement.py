@@ -9950,9 +9950,9 @@ def name_the_nameless(scene, world) -> list[str]:
         if a.world_entity_id:
             a.true_name = a.name
             if not a.appearance:
-                a.appearance = (names_mod.resident_appearance(world, a.world_entity_id)
-                                or names_mod.face_of(world, scene.location_id, a, ref=ref,
-                                                     scene=scene))
+                a.appearance = names_mod.person_face(world, scene.location_id, a,
+                                                     entity_id=a.world_entity_id, ref=ref,
+                                                     scene=scene)
             continue
         if not descriptor:
             a.true_name = a.name

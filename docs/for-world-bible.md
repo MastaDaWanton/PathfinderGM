@@ -1774,3 +1774,31 @@ say or imply a sense, `grants[]` carries its tag from this closed list:
 
 Every race card's `grants[]` names each sense its words say or its way of life needs, and
 the fixture worlds agree: Aurvantis's Undine grants `sense.darkvision.60`.
+
+## 37. Each character's own Appearance, not one of six phrases
+
+*Asked 2026-11-28 (fix/pt-faces; docs/research/2026-11-28-pt-faces.md). Optional: without
+it this app draws each resident's body from their people's card and their own details
+from rules/faces.py, and keeps the export's Appearance phrase as one detail among them,
+which is how every world plays from this lane on.*
+
+Owner's note 8, playtest 2026-11-27. Asked twice what Ruska Duskwatch looks like, the GM
+had nothing but "has a voice that carries over any crowd without visible effort", and
+Maren Duskwatch carried the same phrase word for word. Counted on the Aurvantis export:
+**6 distinct `facts.Appearance` values across 256 characters** (44, 43, 43, 42, 42, 42),
+and none of them is a body: three are dress or gear ("favors plain dress…", "dresses well
+above their station…", "wears their trade's tools openly…"), two are manner ("moves with
+the deliberate economy…", "has a voice that carries…") and one is a scar. Pangrella's 47
+characters carry 47 distinct phrases, so the narrow pool looks like a generator setting,
+not the design.
+
+**Shape.** No new field. `facts.Appearance` is drawn per character from a pool wide enough
+that two residents of one town rarely share it, written in that character's people's
+frame (no hair on a feathered people), and names at least one thing about the body (build,
+age, face or a mark) beside any manner or dress note. The Identity section's sentence that
+repeats it changes with it.
+
+### Done when
+
+No `facts.Appearance` value is shared by more than 2% of an export's characters, and on
+Aurvantis's 256 characters at least 200 distinct values appear.
