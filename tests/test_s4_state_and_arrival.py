@@ -41,6 +41,8 @@ from rules.sheet import from_dict, load_pc, to_dict
 # The six scene keys this pass adds (register §2.4). A save written by the Phase-1 base
 # build has none of them; that is what "an old save" means below.
 NEW_SCENE_KEYS = ("story_seed", "start", "spoken_for", "acquainted",
+                  # The campaign's first minute (pt-schemes, 2026-11-28).
+                  "began",
                   "conversation_log", "conversation_seq",
                   # G2 close-and-strike (2026-09-29): the round each combatant walked.
                   "move_spent",
@@ -535,7 +537,8 @@ def test_new_scene_keys_are_omitted_at_default_and_kept_when_set(tmp_path):
         # (2026-09-28) so are its start, the people it spoke for and the people who know
         # the character. The rest are at default.
         assert "story_seed" in scene
-        written_by_c = {"story_seed", "start", "spoken_for", "acquainted"}
+        # And its first minute, the opening's hour (`began`, pt-schemes 2026-11-28).
+        written_by_c = {"story_seed", "start", "spoken_for", "acquainted", "began"}
         assert not any(k in scene for k in NEW_SCENE_KEYS if k not in written_by_c)
         assert all(k in scene for k in written_by_c if getattr(c.scene, k))
         c.scene.start = {"id": "called-to-the-cage", "kind": "injury", "where": "arena",

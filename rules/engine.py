@@ -475,6 +475,11 @@ class Scene:
     # people moved WITH the party since, whom the plan moved and who stay moved until
     # the party leaves them.
     arrived: int = 0
+    # The clock's first minute of the campaign: the opening's hour on day 0, which
+    # `since(campaign)` counts from (rules/schemes.py). Playtest 2026-11-27: counted from
+    # clock 0, A Small Favour's "24h" opened 12 hours into a game begun at 18:00. Absent in
+    # older saves, which keep reading 0.
+    began: int = 0
     moves: int = 0
     settled: int = 0
     came_along: list = field(default_factory=list)
