@@ -214,6 +214,13 @@ GUARDING = "bond.guarding"
 # other fighter ride in the payload. Blows between two who hold it are nonlethal (a
 # knockout bout); settling the fight removes it from both, so nothing outlives the bout.
 IN_A_BOUT = "bond.in-a-bout"
+# Two people met on the way fighting each other in the street (the `squabble`,
+# rules/ontheway.py): the other brawler and the place ride in the payload. Laid by
+# `Engine._start_brawl`, lifted when the brawl is fought out, broken up or joined. The one
+# left standing holds `bond.won-a-brawl` (payload: who they beat, where), which the `bout`
+# op reads to set up "I'll fight the winner" (playtest 2026-11-27, class H).
+BRAWLING = "bond.brawling"
+WON_A_BRAWL = "bond.won-a-brawl"
 # A toll-keeper met on the way (rules/ontheway.py) who has not been paid: the price in
 # copper and the place the party came from ride in the payload. Granted and lifted by the
 # engine alone (`Engine._ask_toll`, `Engine._pay_toll`).

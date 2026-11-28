@@ -950,6 +950,13 @@ class GMAgent:
                     raw, read_ok, self.engine.scene,
                     ask=interpret.confirm_sea if interpret.ENABLED else None,
                     notes=own_words)
+                # At a street brawl, fighting its winner or breaking it up
+                # (`acts_to_ops.brawl_spoken`), one closed question per deed. Before the
+                # arena's, whose question this one's `bout` then skips.
+                raw = acts_to_ops.brawl_spoken(
+                    raw, read_ok, self.engine.scene,
+                    ask=interpret.confirm_brawl if interpret.ENABLED else None,
+                    notes=own_words)
                 # At an arena, the bout the words asked for (`acts_to_ops.bout_spoken`),
                 # one closed question per deed.
                 raw = acts_to_ops.bout_spoken(

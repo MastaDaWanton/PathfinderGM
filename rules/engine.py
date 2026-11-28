@@ -4831,10 +4831,43 @@ class Engine:
             # wrote "the grueling struggle leaves you drained and exhausted" after sleep.
             before_batch = [o.as_dict() for o in self._body_settles() + self._works_settles()]
             resolution = self._tick_schemes(self._their_first_blow(
-                self._drive(self._takes_weighed_first([i.as_dict() for i in intents]),
+                self._drive(self._brawl_goes_on(
+                    self._takes_weighed_first([i.as_dict() for i in intents])),
                             before_batch, {})))
         resolution.clock_before = before
         return resolution
+
+    def _brawl_goes_on(self, raws: list[dict]) -> list[dict]:
+        """The player's turn with the street brawl here fought out at its head, when the
+        turn leaves it alone: a brawl of fists is over inside a minute, and anything the
+        player does takes that long. Left alone means no `brawl` of the player's and no
+        blow at either brawler (that is joining it: `_brawl_joins`). Asked only of the
+        player's own batch, never a creature's."""
+        pc = self.scene.pc()
+        if pc is None or self.scene.in_encounter or not raws:
+            return raws
+        pair = self._brawl_here()
+        if pair is None:
+            return raws
+        refs = {pair[0].ref, pair[1].ref}
+
+        def mine(r) -> bool:
+            return str(r.get("actor") or "") == pc.ref and not r.get("origin")
+
+        if not any(mine(r) for r in raws) or any(
+                (r.get("op") == "brawl" and (r.get("params") or {}).get("do") != "part")
+                or (r.get("op") == "attack" and (
+                    str(r.get("target") or "") in refs
+                    or refs & set(r.get("targets") or ()))) for r in raws):
+            return raws
+        # The brawlers' own act, never the player's: the deeds reader charges the actor of
+        # an outcome with the harm on it (measured on the first cut: "The watch will have
+        # a warrant out for it by morning" for a fight she only watched).
+        watch = {"op": "brawl", "actor": pair[0].ref, "params": {"do": "watch"},
+                 "because": "the brawl goes on while the player is about their business"}
+        # Behind an attempt to break it up, which it fights out if the attempt failed.
+        at = next((i + 1 for i, r in enumerate(raws) if r.get("op") == "brawl"), 0)
+        return raws[:at] + [watch] + raws[at:]
 
     # The skills a take is done under: lifting it unseen, and being unseen doing it.
     # shortcut: a plan's check carries no link to the deed it serves, so a covert check
@@ -15727,6 +15760,7 @@ class Engine:
         )
         # Before the ground is drawn, so they are laid on the player's side of it.
         self._companions_join(sides)
+        self._brawl_joins(sides)
         # The battlefield goes with the fight, whichever door the fight came in by.
         # This path skipped the grid entirely: a swing that auto-started an encounter
         # played on a map that said no ground was mapped.
@@ -15936,6 +15970,33 @@ class Engine:
                 continue
             if self.join_fight(ref, pc_side):
                 joined.append(ref)
+        return joined
+
+    def _brawl_joins(self, sides: dict) -> list[str]:
+        """The player who swings at one of two street brawlers joins their brawl
+        (playtest 2026-11-27, class H): the other brawler, who was already fighting that
+        one, comes in on the player's side through `join_fight`, and the brawl's bond is
+        lifted from both, since it is the player's fight now."""
+        pc = self.scene.pc()
+        mine = next((s for s, refs in sides.items() if pc is not None and pc.ref in refs),
+                    None)
+        if mine is None:
+            return []
+        joined = []
+        for side, refs in list(sides.items()):
+            if side == mine:
+                continue
+            for ref in list(refs):
+                struck = self.scene.actors.get(ref)
+                e = next((e for e in (struck.effects if struck else ())
+                          if states.BRAWLING in (e.tags or ())), None)
+                if e is None:
+                    continue
+                other = self.scene.actors.get(str((e.payload or {}).get("with") or ""))
+                self._end_brawl(struck, other)
+                if other is not None and not other.is_down \
+                        and self.join_fight(other.ref, mine):
+                    joined.append(other.ref)
         return joined
 
     def _law_joins(self) -> list[str]:
@@ -21170,6 +21231,10 @@ class Engine:
             self.scene.place_by_zone([m["ref"] for m in made])
         if met.kind in ontheway.PRICED:
             self._mark_priced([m["ref"] for m in made], f"meeting:{met.kind}")
+        # A squabble is two people fighting each other, held as a brawl the engine fights
+        # out (`_start_brawl`; playtest 2026-11-27, class H).
+        if met.kind == "squabble" and len(made) >= 2:
+            self._start_brawl(made[0]["ref"], made[1]["ref"])
         return made
 
     def _ask_toll(self, met, made, came_from: str = "") -> str:
@@ -24885,7 +24950,6 @@ class Engine:
         between the two is nonlethal (rules/arena.py carries the sources and the calls).
         Written only by the act table from the reader's `challenge` (CODE_ONLY_OPS)."""
         from . import arena, keepers
-        from .activeeffect import ActiveEffect
 
         pc = self.scene.pc()
         at = str(self.scene.at or "")
@@ -24893,6 +24957,10 @@ class Engine:
             return self._refuse(intent, "Nobody is fit to fight a bout.")
         if self.scene.in_encounter:
             return self._refuse(intent, "There is a fight on already.")
+        # "I'll fight the winner" at a street brawl (playtest 2026-11-27, class H): the
+        # winner's bout, no house and no purse, before any arena is asked about.
+        if self._brawl_here() is not None or self._brawl_winner_here() is not None:
+            return self._bout_with_the_winner(intent, partial, pc)
         founded = getattr(self.scene, "founded", ()) or ()
         if keepers.kind_of(at, founded) != arena.KIND:
             return self._refuse(
@@ -24924,30 +24992,256 @@ class Engine:
         foe = self.scene.actors[made[0]["ref"]]
         purse = arena.purse_cp(cr)
         source = f"bout:{at}"
+        arena.mark_staged(self.scene, at)
+        self._mark_priced([foe.ref], source)
+        purse_said = goods.purse_line(goods.coins_for(purse), self._coins_here())
+        return self._stage_bout(
+            intent, partial, pc, foe, source=source, purse=purse, house=master,
+            said=(f"{master.name} puts {pc.name} in the next bout against {foe.name}, a "
+                  f"knockout to the first who cannot go on: every blow is pulled, and the "
+                  f"winner takes a purse of {purse_said}."),
+            effects=[{"kind": "bout", "against": foe.ref, "house": master.ref,
+                      "purse_cp": purse, "cr": cr}])
+
+    def _stage_bout(self, intent: Intent, partial: dict, pc, foe, *, source: str,
+                    purse: int = 0, house=None, said: str = "",
+                    effects: list | None = None) -> Outcome:
+        """A knockout bout between the player and `foe`, made real: `bond.in-a-bout` on
+        both (every blow between them pulled to nonlethal, `_op_attack`) and the fight
+        opened as a staged `begin_encounter`. The one door every bout comes in by: the
+        arena's house (`_op_bout`), the winner of a street brawl (`_bout_with_the_winner`),
+        and a bookmaker's pit bout when lane 4 builds it (pass the house and the purse;
+        `_settle_bout` pays it). `source` must start "bout:" (`_STAGED_FIGHTS`)."""
+        from .activeeffect import ActiveEffect
+
+        at = str(self.scene.at or "")
         for who, other in ((pc, foe), (foe, pc)):
             who.apply_effect(ActiveEffect(
                 name="in a bout", kind="bond", key=f"{source}:{who.ref}", source=source,
                 origin=source, duration="until-dismissed", tags=(states.IN_A_BOUT,),
-                payload={"purse_cp": purse, "house": master.ref, "against": other.ref,
-                         "at": at}))
-        arena.mark_staged(self.scene, at)
-        self._mark_priced([foe.ref], source)
+                payload={"purse_cp": int(purse or 0),
+                         "house": house.ref if house is not None else "",
+                         "against": other.ref, "at": at}))
         fight = self._run_within(self.validate([{
-            "op": "begin_encounter", "because": "the house stages a bout",
+            "op": "begin_encounter", "because": "a bout is staged",
             "params": {"sides": {"party": [pc.ref], "them": [foe.ref]}}}],
-            origin=source, origin_name="the arena's bout"), partial)
-        coins = self._coins_here()
-        purse_said = goods.purse_line(goods.coins_for(purse), coins)
+            origin=source, origin_name="the bout"), partial)
         return Outcome(
             intent_id=intent.id, op="bout", rolls=[r for o in fight for r in o.rolls],
-            effects=[{"kind": "bout", "against": foe.ref, "house": master.ref,
-                      "purse_cp": purse, "cr": cr}]
+            effects=list(effects or [{"kind": "bout", "against": foe.ref}])
                     + [e for o in fight for e in (o.effects or [])],
-            tell=(f"{master.name} puts {pc.name} in the next bout against {foe.name}, a "
-                  f"knockout to the first who cannot go on: every blow is pulled, and the "
-                  f"winner takes a purse of {purse_said}. "
-                  + " ".join(o.tell for o in fight if o.tell)).strip(),
+            tell=(f"{said} " + " ".join(o.tell for o in fight if o.tell)).strip(),
             because=intent.because)
+
+    # --- a street brawl (the `squabble` met on the way) ---------------------------------
+    # Playtest 2026-11-27, her turns 22-28 (class H): the squabble was a tell and two
+    # commoners; the narrator stood the brawlers among the spectators, "I wish to fight the
+    # winner!" opened a calm talk with one of them, and there was never a winner. The two
+    # now hold `bond.brawling`, the fight is fought out by the engine's own attack op
+    # between them (`_fight_out_brawl`), and the winner is there to be fought
+    # (docs/research/2026-11-28-pt-brawl.md).
+    # A minute: two commoners' fists (1d3 nonlethal against 3-4 hp) end it well inside.
+    BRAWL_ROUNDS = 10
+    BRAWL_SOURCE = "brawl:street"
+
+    def _start_brawl(self, a_ref: str, b_ref: str) -> None:
+        """Two people met on the way are fighting each other: `bond.brawling` on both,
+        and the second stood beside the first on the board (they are at each other)."""
+        from .activeeffect import ActiveEffect
+
+        at = str(self.scene.at or "")
+        if a_ref not in self.scene.actors or b_ref not in self.scene.actors:
+            return
+        for me, other in ((a_ref, b_ref), (b_ref, a_ref)):
+            # A brawl is fists, with what they carry left at the belt: measured on the
+            # first cut, a commoner's club in hand made every punch at him provoke (CRB:
+            # an unarmed attack provokes from an armed target) and he struck back with it,
+            # lethal. Their weapons stay carried; drawing one is a move like any draw.
+            self.scene.actors[me].equipped = "unarmed"
+            self.scene.actors[me].apply_effect(ActiveEffect(
+                name="brawling", kind="situation", key=f"brawl:{me}",
+                source=self.BRAWL_SOURCE, origin=self.BRAWL_SOURCE,
+                duration="until-dismissed", tags=(states.BRAWLING,),
+                payload={"with": other, "at": at}))
+        sc = self.scene
+        if sc.grid is not None and a_ref in sc.positions:
+            ax, ay = sc.positions[a_ref][:2]
+            taken = sc.occupied() | {tuple(p[:2]) for r, p in sc.positions.items()
+                                     if r != b_ref}
+            spot = sc._free_spot_at(ax, ay, 1, taken)
+            if spot is not None:
+                sc.positions[b_ref] = spot
+
+    def _brawl_here(self) -> tuple | None:
+        """The two brawling at this place, both still up, or None."""
+        at = str(self.scene.at or "")
+        for a in self.scene.actors.values():
+            e = next((e for e in a.effects if states.BRAWLING in (e.tags or ())), None)
+            if e is None or a.is_down or (e.payload or {}).get("at") != at:
+                continue
+            b = self.scene.actors.get(str((e.payload or {}).get("with") or ""))
+            if b is not None and not b.is_down and b.has_state(states.BRAWLING):
+                return a, b
+        return None
+
+    def _brawl_winner_here(self):
+        """Whoever won a brawl at this place and is still up to be fought, or None."""
+        at = str(self.scene.at or "")
+        for a in self.scene.actors.values():
+            e = next((e for e in a.effects if states.WON_A_BRAWL in (e.tags or ())), None)
+            if e is not None and not a.is_down and (e.payload or {}).get("at") == at:
+                return a
+        return None
+
+    @staticmethod
+    def _end_brawl(*people) -> None:
+        for who in people:
+            if who is not None:
+                who.remove_effects(match=lambda e: states.BRAWLING in (e.tags or ()))
+
+    def _fight_out_brawl(self, a, b, lead: str = "") -> Outcome:
+        """The brawl fought to its end, by the book and with no model asked: initiative
+        between the two, then each one's unarmed strike (1d3 nonlethal, CRB) through the
+        ordinary `attack` op on their turn, inside a real encounter whose two sides are
+        the brawlers, until one is out cold or a minute is up. The CircleMUD shape: one
+        combat list, the same `hit()` for every fighter, the player only watching."""
+        from .activeeffect import ActiveEffect
+
+        sc = self.scene
+        joined = self._battle_joined
+        self._battle_joined = False
+        rolls, order = [], []
+        for who in (a, b):
+            r = self.dice.d20(who.initiative_modifiers(), label=f"{who.name} initiative",
+                              visibility="hidden")
+            rolls.append(r)
+            order.append((who.ref, r.total))
+        order.sort(key=lambda t: -t[1])
+        sc.initiative, sc.round, sc.turn = order, 1, -1
+        sc.move_spent, sc.standard_spent, sc.swift_spent, sc.acted = {}, {}, {}, set()
+        sc.sides = {f"brawl:{a.ref}": [a.ref], f"brawl:{b.ref}": [b.ref]}
+        blows: list[Outcome] = []
+        try:
+            for _ in range(2 * self.BRAWL_ROUNDS):
+                ref = sc.advance_turn()
+                if ref is None or sc.round > self.BRAWL_ROUNDS:
+                    break
+                other = b if ref == a.ref else a
+                blows += self._run_within(self.validate([{
+                    "op": "attack", "actor": ref, "target": other.ref,
+                    "params": {"weapon": "unarmed"},
+                    "because": "they are brawling in the street"}],
+                    origin=self.BRAWL_SOURCE, origin_name="the street brawl"))
+                sc.acted.add(ref)
+                if sc.sides_standing() <= 1:
+                    break
+        except IntentError as exc:
+            # A blow the engine could not resolve ends the brawl where it stood; it never
+            # takes the player's turn down with it.
+            sc.log.append({"op": "brawl-stopped", "tell": "", "note": str(exc)[:200]})
+        finally:
+            sc.end_encounter()
+            self._battle_joined = joined
+        self._end_brawl(a, b)
+        up = [w for w in (a, b) if not w.is_down]
+        told = " ".join(o.tell for o in blows if o.tell)
+        if len(up) == 1:
+            winner = up[0]
+            loser = b if winner is a else a
+            winner.apply_effect(ActiveEffect(
+                name="won a brawl", kind="situation", key="brawl-won",
+                source=self.BRAWL_SOURCE, origin=self.BRAWL_SOURCE,
+                duration="until-dismissed", tags=(states.WON_A_BRAWL,),
+                payload={"over": loser.ref, "at": str(sc.at or "")}))
+            end = (f"{_sentence(loser.name)} goes down and stays down. "
+                   f"{_sentence(winner.name)} is left standing: the brawl is won.")
+            fx = {"kind": "brawl", "winner": winner.ref, "loser": loser.ref}
+        else:
+            end = (f"{_sentence(a.name)} and {b.name} break apart, winded and bloodied, "
+                   f"neither of them beaten.")
+            fx = {"kind": "brawl", "winner": "", "loser": ""}
+        return Outcome(
+            intent_id="", op="brawl", rolls=rolls + [r for o in blows for r in o.rolls],
+            effects=[fx] + [e for o in blows for e in (o.effects or [])],
+            tell=" ".join(t for t in (lead, f"{_sentence(a.name)} and {b.name} fight it out "
+                                              f"with their fists.", told, end) if t),
+            because="two people are brawling in the street")
+
+    def _op_brawl(self, intent: Intent, partial: dict) -> Outcome:
+        """`brawl` — the street brawl here, `do`: "watch" (fought out while the player does
+        something else: `run` puts it at the head of any turn that leaves it alone) or
+        "part" (the player tries to break it up). Engine-written (CODE_ONLY_OPS).
+
+        Breaking it up is a house call (docs/research/2026-11-28-pt-brawl.md): the book
+        has no rule for stopping a fight between two others, so one Intimidate check, a
+        shout and a show of force, against the higher of the two brawlers' DCs
+        (`attitude.intimidate_dc`, 10 + HD + Wis), on the player's own die. Beaten, both
+        break off; failed, they are at it still and it is fought out."""
+        import dataclasses
+
+        from . import attitude as attitude_mod
+
+        pair = self._brawl_here()
+        watch = str(intent.params.get("do") or "watch") != "part"
+        if pair is None or self.scene.in_encounter:
+            # The watch `run` queued behind a parting that worked, or a fight that began
+            # in front of it: nothing left to fight out, and nothing to say.
+            if watch:
+                return Outcome(intent_id=intent.id, op="brawl", because=intent.because)
+            return self._refuse(intent, "There is no fight here to break up."
+                                if pair is None else "There is a fight on already.")
+        a, b = pair
+        if watch:
+            out = self._fight_out_brawl(a, b)
+            return dataclasses.replace(out, intent_id=intent.id, because=intent.because)
+        pc = self.scene.actors.get(intent.actor)
+        if pc is None or pc.is_down:
+            return self._refuse(intent, "Nobody is fit to break it up.")
+        dc = max(attitude_mod.intimidate_dc(a), attitude_mod.intimidate_dc(b))
+        state = partial.setdefault("brawl_state", {})
+        roll = self._roll_or_suspend_stage(
+            intent, pc, pc.skill_modifiers("intimidate"), f"{pc.name} Intimidate", dc,
+            partial, state, "1d20", state_key="brawl_state")
+        if roll.total >= dc:
+            self._end_brawl(a, b)
+            return Outcome(
+                intent_id=intent.id, op="brawl", rolls=[roll],
+                effects=[{"kind": "brawl", "parted": True, "by": pc.ref,
+                          "who": [a.ref, b.ref]}],
+                tell=(f"{pc.name} wades in and roars them apart. {_sentence(a.name)} and "
+                      f"{b.name} break off, glaring, and the fight is over with nobody "
+                      f"beaten."),
+                because=intent.because)
+        # Failed: they are at it still, and the watch `run` queued behind this fights it
+        # out as the brawlers' own act — never on this outcome, whose actor is the player
+        # (the deeds reader would charge her with their blows: measured on the first cut,
+        # "the watch will have a warrant out for it by morning" for a fight she watched).
+        return Outcome(
+            intent_id=intent.id, op="brawl", rolls=[roll],
+            effects=[{"kind": "brawl", "parted": False, "by": pc.ref,
+                      "who": [a.ref, b.ref]}],
+            tell=(f"{pc.name} shouts at them to stop, and neither {a.name} nor {b.name} "
+                  f"pays any heed."),
+            because=intent.because)
+
+    def _bout_with_the_winner(self, intent: Intent, partial: dict, pc) -> Outcome:
+        """"I'll fight the winner": a knockout bout with whoever won the brawl here (`run`
+        has fought it out at the head of the turn). No house and no purse (a bookmaker's
+        pit bout is lane 4's, through the same `_stage_bout`)."""
+        if self._brawl_here() is not None:
+            # `run` fights the brawl out at the head of the player's turn
+            # (`_brawl_goes_on`), so this is a bout asked inside a list of the engine's.
+            return self._refuse(intent, "They are still at it: there is no winner yet to "
+                                        "take on.")
+        winner = self._brawl_winner_here()
+        if winner is None:
+            return self._refuse(intent, "Nobody won that fight, so there is no winner to "
+                                        "take on.")
+        winner.remove_effects(match=lambda e: states.WON_A_BRAWL in (e.tags or ()))
+        return self._stage_bout(
+            intent, partial, pc, winner, source=f"bout:brawl:{winner.ref}",
+            said=(f"{_sentence(winner.name)} takes {pc.name} up on it: a fight with fists, "
+                  f"to the first who cannot go on, and every blow pulled."))
 
     def _settle_bout(self) -> str:
         """The purse to a bout's winner still standing, and the bout's state off both
@@ -24968,9 +25262,19 @@ class Engine:
                 line = (f" {_sentence(house.name) if house is not None else 'The house'} pays "
                         f"{pc.name} the bout's purse: "
                         f"{goods.purse_line(goods.coins_for(purse), self._coins_here())}.")
-            elif pc.is_down:
+            elif pc.is_down and purse:
                 line = (f" {pc.name} lost the bout, and the purse goes to "
                         f"{foe.name if foe is not None else 'the other fighter'}.")
+            elif pc.is_down and foe is not None:
+                line = f" {pc.name} lost the bout to {foe.name}."
+            elif foe is not None and foe.is_down:
+                line = f" {pc.name} won the bout against {foe.name}."
+            if line and foe is not None:
+                # Said straight onto the page (play/views.py), past `_articled`: measured
+                # live, "Purple Stapler won the bout against commoner".
+                from . import names as names_mod
+
+                line = names_mod.with_articles(line, [foe.name])
         for a in fighters:
             a.remove_effects(match=lambda e: states.IN_A_BOUT in (e.tags or ()))
         return line
@@ -36405,6 +36709,9 @@ class Engine:
         if self._companions_join():
             self.scene.turn = -1
             self.scene.advance_turn()
+        # And a street brawler the fight was drawn against brings the other brawler in
+        # on the player's side, as a swing at one does (`_brawl_joins`).
+        self._brawl_joins(self.scene.sides)
         # The surprise round (rules/surprise.py), once everybody is in: the unaware cannot
         # act, so pointed again from the top the order lands on the first who can.
         from . import surprise
