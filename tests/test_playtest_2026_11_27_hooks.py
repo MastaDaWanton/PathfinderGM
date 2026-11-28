@@ -239,6 +239,7 @@ def test_goals_are_saved():
     src = open(campaign_mod.__file__, encoding="utf-8").read()
     assert '"goals": [dict(g) for g in self.scene.goals]' in src
     assert '"pace": dict(self.scene.pace)' in src
+    assert 'pace=dict(s.get("pace") or {})' in src
 
 
 def test_a_trouble_is_an_incident_never_a_notice():

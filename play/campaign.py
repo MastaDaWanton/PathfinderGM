@@ -326,8 +326,11 @@ class Campaign:
                 "guarded_finds": [dict(g) for g in self.scene.guarded_finds],
                 "cards": [dict(c) for c in self.scene.cards],
                 "said": dict(self.scene.said),
-                "pace": dict(self.scene.pace),
-                "goals": [dict(g) for g in self.scene.goals],
+                # The hooks' pace and the character's goals (`rules/cards.py`), written only
+                # once play has made them: a save from before them round-trips unchanged
+                # (tests/test_s4_state_and_arrival.py holds the owner's saves to that).
+                **({"pace": dict(self.scene.pace)} if self.scene.pace else {}),
+                **({"goals": [dict(g) for g in self.scene.goals]} if self.scene.goals else {}),
                 "routed_xp": [dict(r) for r in self.scene.routed_xp],
                 "agreements": list(self.scene.agreements),
                 "population": self.scene.population,

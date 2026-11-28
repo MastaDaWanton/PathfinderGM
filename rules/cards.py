@@ -513,6 +513,11 @@ def _clip(tell: str, most: int = 200) -> str:
     return head[:head.rfind(" ")].rstrip(" ,;:") + "…" if " " in head else head
 
 
+# The engine ops that move things between hands (closed op names): their tells list goods.
+_GOODS_OPS = frozenset({"loot", "buy", "sell", "give", "take_off", "wear", "use_item",
+                        "craft", "harvest", "forage", "prospect", "gather"})
+
+
 def touch_from_outcomes(scene, outcomes, turn: int = 0) -> list[str]:
     """The engine's own tells land on the cards they concern, mechanically.
 
@@ -584,14 +589,14 @@ def touch_from_outcomes(scene, outcomes, turn: int = 0) -> list[str]:
                 if name and name in low:
                     named = True
                     break
-            # A world trouble by its own identity words, as `salience` reads it: playtest
-            # 2026-11-27 P45, "Purple Stapler strips Pipsen Duskwatch: … a cracked ceramic
-            # water jug …" hit two of Vormoor's forty-eight loose water-rights keys and was
-            # filed as the town's trouble, so the looter's and the looted's names became the
-            # card's identity words from then on.
-            hit = (_identity_hits(identity_keys(card), keyed) if ambient(card)
-                   else _hits(card, keyed))
-            if named or hit >= 2:
+            if ambient(card) and str(getattr(o, "op", "") or "") in _GOODS_OPS:
+                # A list of things is no fact about a town's trouble: playtest 2026-11-27
+                # P45, "Purple Stapler strips Pipsen Duskwatch: … a cracked ceramic water
+                # jug …" hit two of Vormoor's forty-eight loose water-rights keys and was
+                # filed as the town's trouble, so the looter's and the looted's names became
+                # the card's identity words from then on.
+                continue
+            if named or _hits(card, keyed) >= 2:
                 # The player's own deed with one of the card's people is their part in it
                 # (`took_part`); a key hit is only talk about it, and somebody else's deed
                 # is not theirs.
