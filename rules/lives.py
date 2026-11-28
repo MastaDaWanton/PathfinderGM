@@ -322,7 +322,13 @@ def roll(seed: str, *, phrase: str = "", body: str = "", used_frames=(),
 
     # Work: what the prose named, else a roll that agrees with the years.
     if occ is None:
+        # `named_only` work is never a random draw: it exists so a role the start or the
+        # world gave is the life's work too (playtest 2026-11-27, class N: the opening's
+        # "the bookmaker" named no work, was rolled a caravan guard, and the page called
+        # one man a bookmaker, a smuggler-broker and a caravan guard). Kept out of the
+        # pool also keeps every other random roll exactly as it was.
         pool = [o for o in t["occupations"] if o["id"] not in ("child",)
+                and not o.get("named_only")
                 and not ("young" in o.get("tags", []) and "old" in tags)
                 and not (o["id"] == "retired" and "old" not in tags)]
         occ = rng.choice(pool)

@@ -1,5 +1,5 @@
 {
- "note": "What a person does for work. Original writing for Pathfinder GM (2026-09-25). class: the kind of work the other tables key on. mobility: resident (stays in their settlement), mobile (travels the roads between settlements), transient (passing through, gone when the scene closes). tags: what the rest of the roll is checked against. objects: things of the trade a quirk may be about. match: words in a described phrase that mean this work. excludes: temperament poles this work rules out (a priest who mocks the gods is not a priest); the axis is left silent instead.",
+ "note": "What a person does for work. Original writing for Pathfinder GM (2026-09-25). class: the kind of work the other tables key on. mobility: resident (stays in their settlement), mobile (travels the roads between settlements), transient (passing through, gone when the scene closes). tags: what the rest of the roll is checked against. objects: things of the trade a quirk may be about. match: words in a described phrase that mean this work. excludes: temperament poles this work rules out (a priest who mocks the gods is not a priest); the axis is left silent instead. named_only: never drawn at random, only when the words name it (a role the start or the world gave, 2026-11-28).",
  "occupations": [
   {
    "id": "fisher",
@@ -44,7 +44,10 @@
     "sailor",
     "deckhand",
     "mariner",
-    "seaman"
+    "seaman",
+    "boatman",
+    "boatwoman",
+    "ferryman"
    ]
   },
   {
@@ -409,7 +412,8 @@
     "hawker",
     "seller",
     "grocer",
-    "costermonger"
+    "costermonger",
+    "fishmonger"
    ]
   },
   {
@@ -431,7 +435,9 @@
    "match": [
     "merchant",
     "trader",
-    "dealer"
+    "dealer",
+    "wagon master",
+    "caravan master"
    ]
   },
   {
@@ -496,7 +502,8 @@
     "caravan guard",
     "outrider",
     "sellsword",
-    "mercenary"
+    "mercenary",
+    "hired sword"
    ]
   },
   {
@@ -788,7 +795,9 @@
     "watchman",
     "constable",
     "sentry",
-    "warden"
+    "warden",
+    "sergeant",
+    "captain of the watch"
    ]
   },
   {
@@ -896,7 +905,8 @@
     "maid",
     "valet",
     "footman",
-    "housekeeper"
+    "housekeeper",
+    "steward"
    ]
   },
   {
@@ -1109,6 +1119,53 @@
     "lad",
     "lass",
     "youngster"
+   ]
+  },
+  {
+   "id": "bookmaker",
+   "name": "bookmaker",
+   "class": "rogue",
+   "mobility": "resident",
+   "named_only": true,
+   "tags": [
+    "coin",
+    "crowd",
+    "night"
+   ],
+   "objects": [
+    "a stub of chalk",
+    "a slate of odds",
+    "a purse on a cord"
+   ],
+   "match": [
+    "bookmaker",
+    "bookie",
+    "oddsmaker"
+   ]
+  },
+  {
+   "id": "fixer",
+   "name": "fixer",
+   "class": "rogue",
+   "mobility": "resident",
+   "named_only": true,
+   "tags": [
+    "coin",
+    "crowd",
+    "night",
+    "letters"
+   ],
+   "objects": [
+    "a ledger of favours",
+    "a sealed note",
+    "a ring of keys that are not theirs"
+   ],
+   "match": [
+    "fixer",
+    "broker",
+    "informant",
+    "go-between",
+    "smuggler"
    ]
   },
   {
