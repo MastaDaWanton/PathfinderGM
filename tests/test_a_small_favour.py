@@ -158,9 +158,19 @@ def _told(res, sid="a-small-favour"):
             and o.effects and o.effects[0].get("scheme") == sid]
 
 
+def _put_to_them(s, inst):
+    """The giver puts the errand to the player: what the pull's write-back does when a
+    beat carried it (`cards.note_heard`, approach `asked`)."""
+    card = cards.find(s, inst["cards"]["errand"])
+    cards.note_heard(s, {"id": card.id, "approach": "asked"}, carried=[card.title])
+
+
 def _open_errand(e):
-    """A day at the market, then the errand opens (and the witness speaks on the same tick)."""
-    return _wait(e, DAY)
+    """A day at the market, the errand opens, the giver puts it to the player, and on the
+    next tick the witness speaks (playtest 2026-11-27: never before it was put to them)."""
+    _wait(e, DAY)
+    _put_to_them(e.scene, _instance(e.scene))
+    return _wait(e, 1)
 
 
 def _take_errand(s, inst):
@@ -280,8 +290,15 @@ def test_the_errand_opens_after_a_day_at_the_market_and_the_witness_speaks():
     s, e, pc = _table()
     _wait(e, 1)
     assert not [i for i in s.schemes if i["scheme"] == "a-small-favour"], "not on the first tick"
-    res = _open_errand(e)
+    _wait(e, DAY)
     inst = _instance(s)
+    # Playtest 2026-11-27: on the open tick her page carried the witness's aside about
+    # an errand nobody had put to her, and the sheet "noticed" the giver's unease "when
+    # asking". Until it is put to the player, the story says nothing.
+    assert not pc.has_state("knows.giver-uneasy") and not pc.noticed()
+    assert "witness-speaks" not in inst["fired"]
+    _put_to_them(s, inst)
+    res = _wait(e, 1)
     slots = inst["slots"]
     for name in ("giver", "victim", "witness", "captain"):
         assert slots[name]["kind"] == "actor" and s.people[slots[name]["ref"]].name
@@ -292,7 +309,7 @@ def test_the_errand_opens_after_a_day_at_the_market_and_the_witness_speaks():
     q = next(c for c in cards.quests(s) if c.origin == "scheme:a-small-favour")
     assert len(q.objectives) == 3 and slots["errand"]["name"] in q.title
     assert pc.has_state("knows.giver-uneasy")
-    # The witness's aside fires on the open tick, where the player stands.
+    # The witness's aside fires on the tick after the errand was put to them.
     assert "witness-speaks" in inst["fired"] and pc.has_state("knows.victim-named")
     assert any(s.people[slots["victim"]["ref"]].name in o.tell for o in _told(res))
     # Nothing names anyone the world does not know: the secret card is filled in words.

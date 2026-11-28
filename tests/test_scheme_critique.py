@@ -201,6 +201,13 @@ def test_the_foreshadowing_is_on_the_brief_in_words():
     s, e, pc = _table()
     doc = schemes.shipped()["a-small-favour"]
     inst = schemes.open_scheme(e, doc)
+    # Not before the errand is put to them (playtest 2026-11-27: "when asking", and
+    # nobody had asked); on the tick after it is.
+    brief = prompts.scene_brief(WORLD, s, WORLD.get(TOWN), here=e.here(), known=e.places())
+    assert "would not meet your eye" not in brief
+    card = cards.find(s, inst["cards"]["errand"])
+    cards.note_heard(s, {"id": card.id, "approach": "asked"}, carried=[card.title])
+    schemes.tick(e, [])
     brief = prompts.scene_brief(WORLD, s, WORLD.get(TOWN), here=e.here(), known=e.places())
     assert "What they have noticed" in brief and "would not meet your eye" in brief
 

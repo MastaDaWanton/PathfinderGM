@@ -383,6 +383,8 @@ class Campaign:
             "acquainted": (list(self.scene.acquainted), []),
             "conversation_log": ([dict(e) for e in self.scene.conversation_log], []),
             "conversation_seq": (int(self.scene.conversation_seq), 0),
+            # The campaign's first minute, for `since(campaign)` (pt-schemes, 2026-11-28).
+            "began": (int(self.scene.began), 0),
             # The round each combatant walked in (G2, close-and-strike). Saved for the
             # reason `reacted` is: a fight put down mid-turn would otherwise hand back a
             # move action already walked.
@@ -554,7 +556,8 @@ class Campaign:
             agreements=list(s.get("agreements") or (s.get("said") or {}).get("agreements")
                             or []),
             population=dict(s.get("population") or {}),
-            arrived=int(s.get("arrived") or 0), moves=int(s.get("moves") or 0),
+            arrived=int(s.get("arrived") or 0), began=int(s.get("began") or 0),
+            moves=int(s.get("moves") or 0),
             settled=int(s.get("settled") or 0),
             came_along=list(s.get("came_along") or []),
             founded=[dict(f) for f in (s.get("founded") or [])],
@@ -814,6 +817,7 @@ def new_campaign(campaign_id: str = "slice", seed: int | None = None,
         # The hour first: who is at their counter, and who has gone home, is decided by
         # the clock the moment the party is placed.
         scene.clock_minutes = opening.hour_of(doc.get("when")) * 60
+        scene.began = scene.clock_minutes
     # Placed, not biomed: the ground is inside the place id and a new campaign stands
     # at its town's first place. The PC first, then the party is placed, THEN the
     # company — `Scene.add` stamps whoever arrives with the party's place, and the
@@ -854,6 +858,7 @@ def new_campaign(campaign_id: str = "slice", seed: int | None = None,
     # The clock starts at the hour the opening names ("Mid-morning, in the market row"),
     # not at midnight: the hour now decides who is where and which counters are open.
     scene.clock_minutes = opening.hour_of(here.when) * 60
+    scene.began = scene.clock_minutes
     # And the party stands where the row's own words are set (playtest 2026-10-03, item
     # 12): "a lit doorway with a room's noise behind it" is a tavern's or an inn's door,
     # not the market `place_party` chose. Before the watcher is added — `Scene.add` stands

@@ -49,7 +49,7 @@ def schemes_on(monkeypatch):
     monkeypatch.setattr(schemes, "ENABLED", True)
 
 
-def _alone(monkeypatch, sid: str):
+def _alone(monkeypatch, sid: str, told: bool = True):
     """One scheme, opened by hand, with the catalogue narrowed to it.
 
     Narrowed because the cap would otherwise let whichever two schemes the calendar
@@ -67,7 +67,19 @@ def _alone(monkeypatch, sid: str):
     e = Engine(s, Dice(seed=3), world=WORLD)
     e.place_party(MARKET)
     inst = schemes.open_scheme(e, doc, turn=1)
+    if told:
+        _put_to_them(s, inst)
     return s, e, s.pc(), inst
+
+
+def _put_to_them(s, inst):
+    """Every quest of the story put to the player, as the pull's write-back does when a
+    beat carried it (`cards.note_heard`). Since playtest 2026-11-27 a story nobody has
+    told the player of moves in silence (`schemes._nobody_told`); these tests play it."""
+    for cid in inst["cards"].values():
+        card = cards.find(s, cid)
+        if card is not None and card.kind == "quest":
+            cards.note_heard(s, {"id": card.id, "approach": "asked"}, carried=[card.title])
 
 
 def _run(e, op, params, actor="pc"):
@@ -103,7 +115,14 @@ def test_the_debt_can_be_shown_to_be_wrong(monkeypatch):
 def test_the_twist_is_foreshadowed_before_it_can_land(monkeypatch):
     """Fairness: the open grants what the twist names, so the brief has carried it
     before the player is asked to believe anything."""
-    _s, _e, pc, _inst = _alone(monkeypatch, "a-debt-in-the-book")
+    s, e, pc, _inst = _alone(monkeypatch, "a-debt-in-the-book", told=False)
+    # Playtest 2026-11-27: "would not meet your eye when asking" was on her sheet before
+    # anybody had asked. What the open grants waits for the debt to be put to the player.
+    assert not pc.has_state("knows.lender-was-quick-to-name-a-total")
+    _wait(e, 1)
+    assert not pc.has_state("knows.lender-was-quick-to-name-a-total")
+    _put_to_them(s, _inst)
+    _wait(e, 1)
     assert pc.has_state("knows.lender-was-quick-to-name-a-total")
 
 

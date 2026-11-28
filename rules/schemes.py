@@ -487,6 +487,21 @@ _ROLE_WORDS = {
 }
 
 
+# What a minted townsperson is called on the page when the town's own cast is spoken for
+# (`_role_for`): a descriptor a tell can open with. The roles' first match words were
+# tried and read "the kin" for eight slots (debtor, heir, rival, the sick...) and "the
+# companion" for a witness, which reads as the party's own companion.
+_ON_THE_PAGE = {
+    "kin": "a villager",
+    "companion": "a regular here",
+    "standing": "an elder",
+    "guard officer": "the watch captain",
+    "trader": "a trader",
+    "fixer": "a broker",
+    "healer": "a healer",
+}
+
+
 def role_words(role: str) -> tuple[str, ...]:
     """The words a role is matched by, for any reader that must agree with `_role_for`."""
     role = str(role or "")
@@ -630,7 +645,7 @@ def _fits_role(world, row: dict, words) -> bool:
     return bool(said) and any(re.search(r"\b" + re.escape(w) + r"\b", said) for w in words)
 
 
-def _pick_person(engine, slot: str, words, taken: set) -> dict | None:
+def _pick_person(engine, slot: str, words, taken: set, local: bool = False) -> dict | None:
     """The world person who fills a part: seeded by the CAMPAIGN, never first-in-list.
 
     Preference, each pool id-sorted before the draw so the answer depends on the story
@@ -641,6 +656,12 @@ def _pick_person(engine, slot: str, words, taken: set) -> dict | None:
 
     One list of the spoken-for across every binder (`Scene.spoken_for`), so a background
     tie and a quest giver are never the same person by accident (item 8.3).
+
+    `local` keeps the draw to this town's own people: a scheme stands its cast in front
+    of the player, and a stranger from another nation is not who keeps a stall here.
+    Playtest 2026-11-27: the same Morsel Duskwatch (of Moldwarren) was cast into her
+    Vormoor and the owner's Branford, and five strangers from anywhere filled her market.
+    A background tie (`place=False`) is about the past and may still be from anywhere.
     """
     from . import openings
 
@@ -654,7 +675,7 @@ def _pick_person(engine, slot: str, words, taken: set) -> dict | None:
         return sorted((c for c in rows if str(c.get("id")) not in spoken),
                       key=lambda c: str(c.get("id")))
     here = free(_cast_candidates(engine))
-    anywhere = free(_cast_candidates(engine, anywhere=True))
+    anywhere = [] if local else free(_cast_candidates(engine, anywhere=True))
     rng = openings.rng_for(getattr(scene, "story_seed", 0) or 0,
                            f"cast:{slot}:{len(spoken)}")
     for pool in ([c for c in here if _fits_role(world, c, words)],
@@ -684,7 +705,7 @@ def _role_for(engine, name: str, spec: dict, filled: dict, taken: set,
     scene = engine.scene
     role = str(spec.get("role") or "")
     words = _ROLE_WORDS.get(role, (role,))
-    pick = _pick_person(engine, name, words, taken)
+    pick = _pick_person(engine, name, words, taken, local=place)
     if pick is not None:
         taken.add(str(pick["id"]))
         openings.speak_for(scene, str(pick["id"]))
@@ -702,8 +723,13 @@ def _role_for(engine, name: str, spec: dict, filled: dict, taken: set,
         # Named by the role asked for, not by the block: a Game Mastery Guide "Guard"
         # is a fine name in any world and an Inner Sea "Thrune Agent" is not.
         got = npcs.choose(words, level, prefer_named=named) or {}
-        actor = instantiate(str(got.get("id") or "guildhand"), scene=scene,
-                            name=role or str(got.get("role") or "someone"))
+        template = str(got.get("id") or "guildhand")
+        # Somebody of this town when its own cast is spoken for: a descriptor on the page
+        # ("the elder", never "standing", the role's bare name) with a true name from
+        # the town's pool and a face, the way a job's minted hand is (`jobs._mint`).
+        label = ((_ON_THE_PAGE.get(role, f"the {words[0]}" if words else role) if place
+                  else role) or str(got.get("role") or "someone"))
+        actor = instantiate(template, scene=scene, name=label)
     if not place:
         # A name out of the world, and nobody put anywhere. Backgrounds need this: a tie
         # is about the PAST — "you fought where Drenn Ironvale took the bets" — and this
@@ -717,6 +743,18 @@ def _role_for(engine, name: str, spec: dict, filled: dict, taken: set,
     where = spec.get("at")
     if where and where.startswith("$") and where[1:] in filled and filled[where[1:]].get("id"):
         scene.move(actor.ref, filled[where[1:]]["id"])
+    if pick is None and engine.world is not None:
+        from . import names as names_mod
+        from . import person_words
+
+        world = engine.world
+        worn = [getattr(a, "true_name", "") for a in scene.people.values()]
+        worn += [a.name for a in scene.people.values() if a is not actor]
+        actor.true_name = names_mod.true_name(world, scene.location_id, actor.ref,
+                                              [t for t in worn if t])
+        actor.appearance = names_mod.face_of(world, scene.location_id, actor, scene=scene)
+        person_words.settle_people(scene, world, actor, words=label, template=template,
+                                   place=actor.at, take_grant=False, keep_name=True)
     return {"kind": "actor", "ref": actor.ref, "name": actor.name,
             "entity": actor.world_entity_id or ""}
 
@@ -807,11 +845,24 @@ def fill_slots(engine, doc: dict) -> dict:
             world = engine.world
             conflicts = ((getattr(world, "play", None) or {}).get("conflicts") or []) if world else []
             if conflicts:
-                c = conflicts[0]
+                c = _local_conflict(engine, conflicts)
                 filled[name] = {"kind": "faction", "name": str(c.get("faction") or "a faction"),
                                 "wants": str(c.get("wants") or ""), "works_by": str(c.get("works_by") or ""),
                                 "holds": str(c.get("holds") or ""), "undone_by": str(c.get("undone_by") or "")}
     return filled
+
+
+def _local_conflict(engine, conflicts: list) -> dict:
+    """The world's conflict held in this town's own nation, else the first. Playtest
+    2026-11-27: `conflicts[0]`, "a faction within Ashgate Reach", was the patron of a
+    murder in her Vormoor and in the owner's Branford, both under other nations."""
+    from . import maps
+
+    world = engine.world
+    nation = world.get(maps.nation_of(world, str(engine.scene.location_id or "")))
+    named = str(getattr(nation, "name", "") or "").strip().lower()
+    return next((c for c in conflicts if isinstance(c, dict) and named
+                 and str(c.get("holds") or "").strip().lower() == named), conflicts[0])
 
 
 def fill_text(text: str, filled: dict) -> str:
@@ -843,7 +894,13 @@ def open_scheme(engine, doc: dict, turn: int = 0) -> dict:
             continue
         _open_one_card(engine, inst, doc, card, filled, turn)
     inst["town"] = str(scene.location_id or "")
-    for g in doc.get("grants_on_open") or []:
+    told = not (_starts_fresh(doc) and _nobody_told(scene, inst))
+    for i, g in enumerate(doc.get("grants_on_open") or []):
+        if not told and isinstance(g, dict) and str(g.get("to", "pc")) == "pc":
+            # What the player noticed when the errand was put to them waits until it is
+            # (`_nobody_told`); `tick` grants it the tick after a beat carried it.
+            inst.setdefault("held_grants", []).append(i)
+            continue
         _grant(scene, filled, g, f"scheme:{doc['id']}/open", inst)
     scene.schemes.append(inst)
     # What the open does to the world besides its cards and grants — a witness who
@@ -1044,7 +1101,7 @@ def _criterion_holds(engine, inst: dict, doc: dict, text: str, events: list[dict
         if anchor == "open":
             start = inst["opened_at"]
         elif anchor == "campaign":
-            start = 0
+            start = int(getattr(scene, "began", 0) or 0)
         elif anchor.startswith("left("):
             start = (inst.get("left_at") or {}).get(anchor[6:-1])
             if start is None:
@@ -1272,7 +1329,7 @@ def _outcome(engine, inst: dict, doc: dict, name: str, turn: int) -> str:
     # not by a model's quest_step, which already paid.
     was_live = bool(card is not None and (card.live or out["resolve"] in (inst.get("_resolved_now") or [])))
     if card is not None and was_live:
-        if inst.get("_silent_step"):
+        if inst.get("_silent_step") and cards_mod.standing(card) != cards_mod.UNHEARD:
             # Resolved out of the player's sight: the card waits, so the quest log
             # does not announce what the character has not learned. It lands with
             # the next perceptible step of this scheme.
@@ -1342,6 +1399,57 @@ def _unheard_progress(scene, inst: dict, step: dict) -> bool:
     cid = (inst.get("cards") or {}).get(str((act or {}).get("card") or ""))
     card = cards_mod.find(scene, cid) if cid else None
     return card is not None and cards_mod.standing(card) == cards_mod.UNHEARD
+
+
+def _nobody_told(scene, inst: dict) -> bool:
+    """Whether this instance has quests and the player has heard of none of them
+    (`cards.standing` UNHEARD): its story is still entirely behind their back.
+
+    The owner's answer 7 hushed a step's PROGRESS on such a quest; playtest 2026-11-27
+    measured the rest of the story speaking anyway. A Small Favour opened at the market and
+    on the same tick its `witness-speaks` put "Zasha Sootspar speaks aside, noting that
+    Ashgate Reach would sooner see Morsel Duskwatch gone" on her page (and the same line on
+    the owner's arrival in Branford), about an errand nobody had put to either of them,
+    with "$giver would not meet your eye when asking" on the sheet's noticed list though
+    nobody had asked.
+
+    Word of the story that reached them (`_news_arrives`: a courier with the invitation,
+    gossip of a death) has told them, whatever the card says: An Invitation is HEARD by
+    its courier, never by a pull."""
+    pc = scene.pc()
+    news = f"scheme:{inst.get('scheme')}/news"
+    if pc is not None and any(e.source == news for e in pc.effects):
+        return False
+    found = False
+    for cid in (inst.get("cards") or {}).values():
+        card = cards_mod.find(scene, cid)
+        if card is None or card.kind != "quest":
+            continue
+        if cards_mod.standing(card) != cards_mod.UNHEARD:
+            return False
+        found = True
+    return found
+
+
+def _put_to_them(scene, inst: dict) -> bool:
+    """Whether this story was put to the player: a quest of it offered or taken, or its
+    word delivered to them. What the open grants says happened "when asking" ("$giver
+    would not meet your eye when asking"), so overhearing the errand is not enough."""
+    pc = scene.pc()
+    news = f"scheme:{inst.get('scheme')}/news"
+    if pc is not None and any(e.source == news for e in pc.effects):
+        return True
+    for cid in (inst.get("cards") or {}).values():
+        card = cards_mod.find(scene, cid)
+        if card is not None and card.kind == "quest" and \
+                cards_mod.standing(card) in (cards_mod.OFFERED, cards_mod.OWN):
+            return True
+    return False
+
+
+# A step that puts something in front of the player whoever they are, told or not: word
+# posted where anybody can read it, a body that walks up. Never hushed by `_nobody_told`.
+_SHOWN_TO_ANYONE = ("news", "bring_in")
 
 
 def _heal_cast_grants(scene, docs: dict) -> None:
@@ -1426,6 +1534,12 @@ def tick(engine, outcomes) -> list:
         # in the world is still the one who has it.
         if not inst.get("outcome"):
             _place_held(engine, doc.get("slots") or {}, inst.get("slots") or {})
+        if inst.get("held_grants") and _put_to_them(scene, inst):
+            opens = doc.get("grants_on_open") or []
+            for i in inst.pop("held_grants"):
+                if 0 <= int(i) < len(opens):
+                    _grant(scene, inst.get("slots") or {}, opens[int(i)],
+                           f"scheme:{doc['id']}/open", inst)
         # An ended scheme still owes the player what it resolved out of their sight:
         # it keeps ticking, for perceptible steps only, until the banked line and the
         # deferred resolution have landed.
@@ -1496,6 +1610,11 @@ def tick(engine, outcomes) -> list:
             # errand. One they have heard of is different — they know of it — and keeps
             # its tell, marked `not_own` for the read-back.
             hushed = bool(theirs) and _unheard_progress(scene, inst, best)
+            # And any other step of a story the player has not been told any of: it moves,
+            # and says nothing (`_nobody_told`) — unless it is posted or walks up.
+            shown = str((best.get("action") or {}).get("do") or "") in _SHOWN_TO_ANYONE
+            if not silent and not shown and _nobody_told(scene, inst):
+                hushed = True
             if hushed:
                 silent = True
             inst["_silent_step"] = silent
