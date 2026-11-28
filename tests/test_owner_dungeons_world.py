@@ -252,8 +252,10 @@ def test_a_capitalised_kind_of_thing_is_lowercased_not_made_a_stranger():
     out, _ = narration.unname_strangers(
         "You close the distance and swing your Lucerne hammer in a devastating blow.", set())
     assert "your lucerne hammer" in out and "stranger" not in out, out
+    # A one-sentence beat about somebody not here: plain "someone", never a placeholder
+    # title (owner 2026-11-28).
     out, gone = narration.unname_strangers("In the doorway, Vorgath grins at you.", set())
-    assert "Vorgath" not in out and gone, out
+    assert out == "In the doorway, someone grins at you." and gone, out
 
 
 def test_the_known_names_hold_the_sheets_weapons_abilities_and_skills():
