@@ -81,12 +81,14 @@ def test_the_names_stay_so_the_race_coming_back_restores_them(no_asura, monkeypa
     assert pc.natural_weapon("bite") is not None
 
 
-def test_a_body_that_has_its_bite_keeps_it_in_hand(asura):
-    """The fallback is for a missing source only: with the race on the shelf (the owner's
-    own install) the bite is still the weapon in hand."""
+def test_a_body_that_has_its_bite_keeps_it_on_the_body(asura):
+    """With the race on the shelf (the owner's own install) the bite is still hers, but
+    since 2026-11-28 never in hand: a player character's natural attack joins the full
+    attack by itself (playtest 2026-11-27, owner note 3; `Actor.natural_tail`)."""
     pc = from_dict(_sammy(), ref="pc")
-    assert pc.equipped == "bite"
+    assert pc.equipped == "unarmed"
     assert pc.natural_weapon("bite")["natural"]
+    assert "bite" in pc.natural_tail("unarmed")
 
 
 def test_an_unknown_table_weapon_is_still_refused(no_asura):

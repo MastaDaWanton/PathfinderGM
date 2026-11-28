@@ -1083,7 +1083,8 @@ document.addEventListener("click", async e => {
         aria-pressed="${COMBAT.off === k}">${esc(k || "none")}</button>`).join("")}</div>` : "";
     combatMenu(offRow + seq.map((p, i) =>
       `<div class="cb-slot"><label>attack ${i + 1}${plan && plan[i].hand === "off"
-        ? ` (off hand, ${esc(plan[i].weapon)})` : ""}</label>
+        ? ` (off hand, ${esc(plan[i].weapon)})` : plan && plan[i].secondary
+        ? ` (${esc(plan[i].weapon)}, secondary)` : ""}</label>
        <select data-slot="${i}">${options(i)}</select></div>`).join("") +
       `<button id="cb-fullok">Set full attack</button>
        <span class="cb-note">Blood Bond: any swing can be an ability instead —

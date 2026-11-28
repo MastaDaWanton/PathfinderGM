@@ -393,8 +393,10 @@ def test_a_race_whose_body_is_its_weapon_can_be_forged():
                           "int": 10, "wis": 10, "cha": 10}})
         assert problems == [], (rid, world, problems)
         sheet = built["sheet"]
-        assert sheet["equipped"] not in ("", "unarmed"), (rid, sheet["weapons"])
+        # On the body, never in hand (playtest 2026-11-27): the fist is held.
+        own = sheet["weapons"][0]
+        assert sheet["equipped"] == "unarmed" and own != "unarmed", (rid, sheet["weapons"])
         actor = from_dict(sheet, ref="pc")
-        swing = actor.weapon(sheet["equipped"])
+        swing = actor.weapon(own)
         assert swing.get("natural") is True and swing.get("damage"), (rid, swing)
-        assert actor.is_proficient(sheet["equipped"]), rid
+        assert actor.is_proficient(own), rid

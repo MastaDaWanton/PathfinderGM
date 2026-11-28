@@ -62,15 +62,17 @@ def test_a_drafted_race_with_a_natural_attack_can_be_forged_and_reloaded(race):
         pytest.skip(f"{race} no longer drafts a natural attack in {WORLD}")
     sheet = _forge(race)
     assert sheet["race_world"] == WORLD
-    assert sheet["equipped"] not in ("", "unarmed"), sheet["weapons"]
+    # The body's attack is on the weapons list, never in hand (playtest 2026-11-27).
+    own = sheet["weapons"][0]
+    assert sheet["equipped"] == "unarmed" and own != "unarmed", sheet["weapons"]
     actor = from_dict(sheet, ref="pc")              # raised IllegalSheet before the fix
-    swing = actor.weapon(sheet["equipped"])
+    swing = actor.weapon(own)
     assert swing.get("natural") is True and swing.get("damage"), swing
-    assert actor.is_proficient(sheet["equipped"])
+    assert actor.is_proficient(own)
     # And it survives the save: the field travels, so the next load reads the same body.
     again = from_dict(json.loads(json.dumps(to_dict(actor))), ref="pc")
     assert again.race_world == WORLD
-    assert again.natural_weapon(sheet["equipped"]) is not None
+    assert again.natural_weapon(own) is not None
 
 
 def test_a_world_race_sharing_a_core_id_reads_the_worlds_people():

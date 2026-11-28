@@ -471,16 +471,30 @@ def _world(world_id: str):
 def _races_for(world_id: str = "") -> dict[str, dict]:
     """What the forge offers, derived: the world's own races (the bench's edited copy
     winning), then the Core Rulebook's seven unless the table has turned them off.
-    Each carries `rp`, `power` and `of` (the world it belongs to) for the cards."""
+    Each carries `rp`, `power`, `of` (the world it belongs to) and `source` (the label
+    the card wears) for the cards.
+
+    Keyed by what the forge sends back as `race` (each entry's `key`): the race's own id,
+    except a registry race whose id a world race already holds, which is `<origin>-<id>`
+    (`core-elf`). Until 2026-11-28 that race was dropped instead (`if rid not in out`),
+    and Aurvantis ships all seven core ids among its sixteen peoples, so with
+    `core_races` on its forge offered none of the Core Rulebook's races (playtest
+    2026-11-27, owner note 2). The world's Elf stays the world's (ruling 2026-09-16); the
+    core elf stands beside it, and `build` writes `race` as the real id with
+    `race_world` saying whose it is."""
     out: dict[str, dict] = {}
     world = _world(world_id)
     if world is not None:
+        named = getattr(world, "name", "") or world_id
         for d in races_mod.for_world(world):
-            out[d["id"]] = {**d, "of": getattr(world, "name", "") or world_id}
+            out[d["id"]] = {**d, "key": d["id"], "of": named, "source": f"of {named}"}
     if houserules.core_races() or world is None:
         for rid, d in races_mod.all_races().items():
-            if rid not in out and str(d.get("origin", "")) in ("core", "yours"):
-                out[rid] = {**races_mod.derive(d), "of": ""}
+            origin = str(d.get("origin", ""))
+            if origin in ("core", "yours"):
+                key = rid if rid not in out else f"{origin}-{rid}"
+                out[key] = {**races_mod.derive(d), "key": key, "of": "",
+                            "source": "Core Rulebook" if origin == "core" else "Homebrew"}
     return out
 
 
@@ -1011,7 +1025,13 @@ def build(payload: dict) -> tuple[dict | None, list[str]]:
         "ranks": {s: 1 for s in picked},
         "feats": feats_named + [feats_mod.get(fid).name.lower() for fid in class_feats],
         "weapons": weapons,
-        "equipped": weapons[0],
+        # The hands, never the body's own weapons: "attacks made with natural weapons"
+        # are not wielded, and a creature that also swings a weapon or a fist makes them
+        # secondary in the same full attack (CRB, Combat, Natural Attacks) —
+        # `Actor.natural_tail`. Until 2026-11-28 this was `weapons[0]`, so a world goblin
+        # started with its bite "in hand", rolled it as the primary hand of a two-weapon
+        # full attack at -4 beside a fist at -8 (playtest 2026-11-27, her row 9).
+        "equipped": "unarmed",
         # Unarmoured and unshielded out of the forge. Both are bought at the outfitter now,
         # out of a purse that was always large enough for them.
         "armour": "none",
@@ -1171,6 +1191,9 @@ def _provisional(payload: dict):
         return from_dict({
             "name": str(payload.get("name") or "Someone"), "kind": "pc",
             "class": cid, "level": 1, "race": race["id"],
+            # Whose race, as `build` writes it: with a world's Elf and the core elf both
+            # on offer the bare id cannot say which body the draft is asking.
+            "race_world": str(race.get("world") or ""),
             "size": race["size"], "speed": race["speed"],
             "abilities": abilities,
             "ranks": {s: 1 for s in picked if s in SKILLS},

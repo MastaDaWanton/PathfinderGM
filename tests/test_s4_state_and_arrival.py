@@ -460,6 +460,17 @@ def test_the_owners_real_saves_round_trip_byte_identically(save, tmp_path, monke
         assert all(weapons_mod.has(w) for w in got["weapons"][len(old_list):]), ref
         for key in ("equipped", "weapons", "print_armed"):
             was[key] = got.get(key)
+    # The fifth (2026-11-28, tests/test_natural_attacks_never_in_hand.py): a player
+    # character's natural attack is never in hand, so a PC holding one holds the fist.
+    # Bobby (an asura) held his bite; only `equipped` may move, and only from a natural
+    # attack to "unarmed".
+    for ref, was in (orig["scene"].get("people") or {}).items():
+        got = now["scene"]["people"][ref]
+        if was.get("kind") == "pc" and was.get("equipped") != got.get("equipped"):
+            assert got.get("equipped") == "unarmed", ref
+            assert was.get("equipped") in was.get("weapons", []), ref
+            migrated = True
+            was["equipped"] = "unarmed"
     # The fourth (2026-11-22, the implementation lanes): a "[feat 'x' is carried as
     # flavour; engine applies nothing]" note goes once its feat gains a document
     # (`sheet.validate`). Bobby's PC said so of Silent Spell and Quicken Spell, which lane
