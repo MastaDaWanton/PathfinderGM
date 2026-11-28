@@ -83,3 +83,17 @@ def staged_today(scene, place_id: str) -> bool:
 
 def mark_staged(scene, place_id: str) -> None:
     scene.rewarded[f"bout|{place_id}"] = int(scene.clock_minutes) // DAY
+
+
+def bout_place(scene, actor) -> str:
+    """The place where `actor` stages bouts, or "": the one question a promise of a fight
+    asks before it is kept (rules/promises.py). Today the master of an arena, the one house
+    `Engine._op_bout` stages at; a bookmaker's or an inn's pit, when it is built, answers
+    here too, so a promise of a fight is keepable exactly where a bout can be had."""
+    from . import keepers
+
+    wid = str(getattr(actor, "world_entity_id", "") or "")
+    if not keepers.is_keeper(wid) or keepers.counter_of(wid):
+        return ""
+    place = keepers.place_of(wid)
+    return place if keepers.kind_of(place, getattr(scene, "founded", ()) or ()) == KIND else ""

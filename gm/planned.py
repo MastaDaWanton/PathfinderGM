@@ -198,6 +198,9 @@ class Planned:
     # machine-corrections training log (`play/corrections.log_auto`).
     faith: list[dict] = field(default_factory=list)
     remade: list[dict] = field(default_factory=list)
+    # The promises the replies kept as the engine can keep them (`_promise_kept`): one
+    # {"ref", "terms"} each, recorded by the caller once the beat stands (`promises.promise`).
+    promised: list[dict] = field(default_factory=list)
 
 
 # --- what the engine decided ---------------------------------------------------------
@@ -1346,7 +1349,36 @@ def known_to(engine, ref: str) -> list[str]:
     return (out + _ship_known(engine, ref, name) + _whereabouts_known(engine, a, name)
             + _places_known(engine, name)
             + _goods_known(engine, a, name) + _sword_known(engine, a, name)
-            + _carried_known(a, name))
+            + _carried_known(a, name) + _promised_known(engine, a, name)
+            + _standing_known(a, name))
+
+
+def _promised_known(engine, a, name: str) -> list[str]:
+    """A promise this person holds (rules/promises.py), so what they say of it later is
+    read against it."""
+    from rules import promises
+
+    line = promises.known_line(engine, a, name)
+    return [line] if line else []
+
+
+def _standing_known(a, name: str) -> list[str]:
+    """What standing with a keeper who hires by the week is: the work, and nothing else.
+    Playtest 2026-11-27, her turn 69: "I want to register to be an adventurer" was answered
+    "That requires a formal standing within the guild; I can process your papers if you
+    have the necessary credentials" — no roll, papers or credentials exist anywhere in the
+    engine, and the guild's real offer (a week of guard work, `jobs.HIRES`) came only when
+    she asked what the credentials were. Said as a fact they know, so an invented register
+    clashes with it and is asked again (`_knowledge_kept`)."""
+    from rules import jobs
+
+    works = jobs.hires_hands(a)
+    if not works:
+        return []
+    return [f"{name} takes on hands by the week for {' and '.join(works[:2])} work, and "
+            f"that work is how anyone joins or stands with them: they keep no roll, "
+            f"register, papers, ranks or credentials, and anyone who asks to join or "
+            f"register is offered the work."]
 
 
 def _whereabouts_known(engine, a, name: str) -> list[str]:
@@ -2080,7 +2112,8 @@ def build_plan(engine, player_input: str, outcomes, *, pull=None,
                 **({"not_own": matter["not_own"]} if asks else {}),
                 **({"no_job": speaker["name"]}
                    if not _holds_a_job(engine, speaker["ref"]) else {}),
-                **({"no_job": speaker["name"], "holds": held} if held else {})})
+                **({"no_job": speaker["name"], "holds": held} if held else {}),
+                **_promise_keys(engine, speaker["ref"], speaker["name"])})
         else:
             # Never somebody another slot of this beat already shows at the player. The
             # owner's report (0.3.2, 2026-11-13): the harbourmaster leaned in and, a
@@ -2178,6 +2211,7 @@ def _first_meeting(engine, outcomes, people: list[dict], matter, me: str) -> dic
             "key": "reply", "want": REPLY_WANT, "speaker": p["ref"],
             "speaker_name": p["name"], "meets": p["ref"], "tag": reply_tag(engine),
             **({"no_job": p["name"]} if not _holds_a_job(engine, p["ref"]) else {}),
+            **_promise_keys(engine, p["ref"], p["name"]),
             "say": f"{p['name']} has never met the player and sees them now, a stranger"
                    f"{where}. In their own voice (\"I\", never their own name or title), "
                    f"{p['name']} reacts to the stranger first, as who they are and their "
@@ -2721,7 +2755,7 @@ def write(engine, *, brief: str, outcomes, player_input: str, who: tuple,
           pull=None, claim: str = "", lift=None, check=None,
           budget: int | None = None, reading=None, goal=None, job=None,
           faith=None, acting: str = "", manner: str = "", before: str = "",
-          known=None) -> Planned:
+          known=None, promise=None) -> Planned:
     """Plan the beat and write it slot by slot. `who` is (model, host, provider, key) —
     the prose role's, so a hosted narrator writes planned beats too. `last_beat` is the
     beat before as the model is shown it (speaker tags back on); `last_plain` the same
@@ -2765,7 +2799,7 @@ def write(engine, *, brief: str, outcomes, player_input: str, who: tuple,
         _write_slots(out, plan, slots, who, last_plain or last_beat, lift, check, goal, job,
                      suggest=not acting and not player_dead(engine), before=before,
                      told=getattr(faith, "second", None) if faith is not None else None,
-                     known=known,
+                     known=known, promise=promise,
                      came=getattr(faith, "came", None) if faith is not None else None)
     except Exception as exc:
         # The calls made before the failure, for the turn log beside the free beat.
@@ -3022,6 +3056,81 @@ def _no_job_made_up(out: Planned, plan, slots, i, written, who, s: dict, text: s
         return cut.strip()
     out.notes.append(f'the "{s["key"]}" slot: {speaker} made up work twice — left standing, '
                      f'nothing else in it')
+    return text
+
+
+def _promise_keys(engine, ref: str, name: str) -> dict:
+    """The reply slot's keys for the promise read (`_promise_kept`): the speaker, and what
+    the engine would keep of a fight promised by them (`promises.terms_for`), else none."""
+    from rules import promises
+
+    actor = engine.scene.people.get(ref)
+    if actor is None:
+        return {}
+    terms = promises.terms_for(engine, actor, promises.FIGHT)
+    return {"promises": name, **({"keeps": terms} if terms else {})}
+
+
+def _promise_kept(out: Planned, plan, slots, i, written, who, s: dict, text: str, promise,
+                  *, final: bool, lift, core: bool) -> str:
+    """A reply in which its speaker promises the player something later, rewritten into
+    what the engine keeps (owner card 7, 2026-11-28): a fight from somebody who stages bouts
+    becomes the engagement `promises.terms_for` names (recorded by the caller from
+    `out.promised`), anything else an honest line that promises nothing. Read by
+    `promise(speaker, text)` (`beat_verify.promised_sentence`); asked once with the sentence
+    named and read again; still an unkeepable promise, that sentence is cut when the reply
+    has anything else in it — the house's shape (`_no_job_made_up`).
+
+    Playtest 2026-11-27, her turns 18 and 20: Pipsen the bookmaker said "I can certainly
+    find you an opponent" and "I'll see what I can do", no system held either, and nobody
+    ever came. The honest redo carries one line of the shape wanted: measured live on her
+    save, the remake told only what not to do came back "If one comes looking for a fight,
+    I'll tell them where to find you" — a second promise. Work is the job read's (`_no_job_made_up`), never rewritten twice."""
+    from rules import promises
+
+    speaker = s["promises"]
+    read = promise(speaker, text)
+    if read is None:
+        out.notes.append(f'the "{s["key"]}" slot: whether {speaker} promised something '
+                         f'later was not answered — left as written')
+        return text
+    said, about = read
+    if not said or about == promises.WORK:
+        return text
+    terms = s.get("keeps") if about == promises.FIGHT else None
+    if terms:
+        redo = (f"You wrote: {text!r}. In {said!r}, {speaker} promises the player a fight. "
+                f"What will happen is exactly this: {terms['said']} Write it again with "
+                f"{speaker} promising only that, with that hour and that place, in their "
+                f"own words.")
+    else:
+        redo = (f"You wrote: {text!r}. In {said!r}, {speaker} promises the player something "
+                f"that will never happen: nobody will arrange it, ask around, send word or "
+                f"come back about it. Write it again with {speaker} answering honestly, in "
+                f"their own voice, from what they know and THE SCENE: what they can do for "
+                f"the player now, or that they cannot. They may tell the player to come back "
+                f"another day; they promise nothing they would do later. Like this: \"I've "
+                f"nothing like that to give you. Try me another day.\"")
+    text2, _data2 = _ask(out, plan, slots, i, written, who, suggest=final, lift=lift,
+                         core=core, redo=redo)
+    again = promise(speaker, text2) if text2 else None
+    kept = again is not None and (not again[0] or (terms is not None
+                                                   and again[1] == promises.FIGHT))
+    out.calls[-1]["note"] = "a promise named" + ("" if kept else " — still there")
+    if text2 and kept:
+        if terms is not None and again[0]:
+            out.promised.append({"ref": s["speaker"], "terms": terms})
+        out.notes.append(f'the "{s["key"]}" slot: {speaker} promised {about} — asked again, '
+                         + ("the engine keeps it" if terms is not None and again[0]
+                            else "said honestly"))
+        return text2
+    cut = cut_slot_sentence(text, said)
+    if cut and cut != text:
+        out.notes.append(f'the "{s["key"]}" slot: {speaker} promised {about} twice — cut '
+                         f'{said[:80]!r}')
+        return cut.strip()
+    out.notes.append(f'the "{s["key"]}" slot: {speaker} promised {about} twice — left '
+                     f'standing, nothing else in it')
     return text
 
 
@@ -3498,7 +3607,7 @@ def _opens_a_sentence(line: str) -> str:
 
 def _write_slots(out: Planned, plan, slots, who, last: str, lift, check=None,
                  goal=None, job=None, *, suggest: bool = True, before: str = "",
-                 told=None, known=None, came=None) -> None:
+                 told=None, known=None, came=None, promise=None) -> None:
     # `before`: what this turn already put on the page ahead of the slots (a companion's
     # wind-up), shown to every slot as written so far and never written again.
     written: list[str] = [before.strip()] if before and before.strip() else []
@@ -3657,6 +3766,9 @@ def _write_slots(out: Planned, plan, slots, who, last: str, lift, check=None,
         if s.get("no_job") and job is not None:
             text = _no_job_made_up(out, plan, slots, i, written, who, s, text, job,
                                    final=final, lift=lift, core=core)
+        if s.get("promises") and promise is not None:
+            text = _promise_kept(out, plan, slots, i, written, who, s, text, promise,
+                                 final=final, lift=lift, core=core)
         if s.get("knows") and known is not None:
             text = _knowledge_kept(out, plan, slots, i, written, who, s, text, known,
                                    final=final, lift=lift, core=core)
