@@ -419,6 +419,16 @@ def test_the_owners_real_saves_round_trip_byte_identically(save, tmp_path, monke
             was["name"] = got["name"]
             if unnamed:
                 was["true_name"] = got["true_name"]
+    # pt-faces (owner's note 8, playtest 2026-11-27): a world resident whose whole face
+    # was their bare Appearance phrase is redressed (`names.redress_residents`); Bobby's
+    # Drenn Ironvale (c4) wore the phrase alone. The new face keeps it as its last detail.
+    for ref, was in (orig["scene"].get("people") or {}).items():
+        got = now["scene"]["people"][ref]
+        if was.get("appearance") != got.get("appearance"):
+            phrase = str(was.get("appearance") or "").strip()
+            assert was.get("world_entity_id") and phrase, (ref, "only a resident's phrase")
+            assert str(got.get("appearance") or "").rstrip(".").endswith(phrase), ref
+            was["appearance"] = got["appearance"]
     added = set(now["scene"].get("population") or {}) - set(orig["scene"].get("population")
                                                             or {})
     assert {now["scene"]["population"][p]["ref"] for p in added} == set(retired)

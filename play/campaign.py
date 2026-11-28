@@ -704,6 +704,11 @@ class Campaign:
 
         keepers.unname_on_sight(self.scene, world, self.transcript)
         person_words.record_peoples(self.scene, world)
+        # A resident whose whole face was their Appearance phrase (owner's note 8,
+        # playtest 2026-11-27) gets their people's body and their own details around it.
+        from rules import names as names_mod
+
+        names_mod.redress_residents(self.scene, world)
         # And a person an older build named with a ref ("c8", item 7) gets words back.
         person_words.heal_ref_names(self.scene)
         # Or named with the player's quoted words, or with a people's name (2026-10-03,
