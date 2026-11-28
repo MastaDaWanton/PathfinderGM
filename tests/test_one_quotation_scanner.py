@@ -110,8 +110,9 @@ def test_a_name_said_about_somebody_else_is_still_the_narrators_invention():
     from gm import narration
 
     out, _ = narration.unname_strangers(
-        "'Stay back, Kaida!' the guard shouts as Kaida draws her blade.", set())
-    assert "Kaida" not in out
+        "'Stay back, Kaida!' the guard shouts as Kaida draws her blade.", set(),
+        who=lambda name, sentence: "c2", describe=lambda ref: "the smuggler")
+    assert "Kaida" not in out and "smuggler" in out
 
 
 def test_the_close_of_the_last_sentence_is_not_an_opening():

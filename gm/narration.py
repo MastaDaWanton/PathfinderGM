@@ -789,7 +789,6 @@ def drop_said_twice(text: str) -> tuple[str, list[str]]:
 # on the same bargain as `right_body`: never invent, only stop asserting. The module
 # already states the trade — a bland sentence is far cheaper than a person who does not
 # exist entering the campaign.
-_STRANGER_WORDS = ("the stranger", "the onlooker", "the passer-by")
 # A name directly after one of these is a *place* being named, and "the corner of the
 # stranger" is garbage. The sentence is cut instead, which is always safe. Deliberately
 # NOT to/at/from/in — those precede people constantly ("she glances at Vorgath", "he
@@ -1725,9 +1724,51 @@ def _respell_known(text: str, found: list[str], known) -> tuple[str, list[str]]:
 # noun after, is a thing's name used as a word ("your Lucerne hammer", "a Tengu trader").
 _ATTRIBUTIVE_BEFORE = re.compile(r"\b(?:your|his|her|their|my|our|its|a|an)\s+$", re.I)
 
+# A number or quantifier straight before a capitalised word: it is a KIND being counted,
+# never one person — "the two Orcs", "six Glow Motes", "several Tengu". The un-namer's
+# descriptors are all one person, so swapping one in there can only make grammar soup:
+# owner 2026-11-28 (the pt-brawl live run), "The two Orcs trade heavy blows" shipped as
+# "The two the stranger trade heavy blows". Before this, each such case was patched by
+# adding the one word to `known` (Glow Motes, 2026-11-20 #12); this reads the shape, so
+# any counted kind is covered, known or not.
+_COUNTED_BEFORE = re.compile(
+    r"\b(?:\d+|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|dozen|"
+    r"dozens|score|both|several|many|few|some|all|most|more|other|pair\s+of|"
+    r"couple\s+of|band\s+of|group\s+of|knot\s+of|crowd\s+of|handful\s+of|"
+    r"pack\s+of|gang\s+of)\s+$", re.I)
 
-def unname_strangers(text: str, known: set[str]) -> tuple[str, list[str]]:
-    """Replace first-appearance invented people with an unnamed descriptor.
+
+def plurals(word: str) -> set[str]:
+    """The regular plurals of a kind word, for the names a people or race is written in:
+    "Orc" → "Orcs", "Elf" → "Elves", "Half-Elf" → "Half-Elves", "Dwarf" → "Dwarves"
+    and "Dwarfs". A people the world names in the singular is still that people in the
+    plural; the un-namer read "Orcs" as an invented person because only "Orc" was known
+    (owner 2026-11-28)."""
+    w = str(word or "").strip()
+    if not w or not w[-1:].isalpha():
+        return set()
+    low = w.lower()
+    out = {w + "s"}
+    if low.endswith(("s", "x", "z", "ch", "sh")):
+        out = {w + "es"}
+    elif low.endswith("y") and low[-2:-1] not in "aeiou":
+        out = {w[:-1] + "ies"}
+    elif low.endswith("fe"):
+        out = {w[:-2] + "ves"}
+    elif low.endswith("f"):
+        out |= {w[:-1] + "ves"}
+    elif low.endswith("man"):
+        out |= {w[:-3] + w[-3] + "en"}
+    return out
+
+
+def unname_strangers(text: str, known: set[str], *, who=None,
+                     describe=None) -> tuple[str, list[str]]:
+    """Take first-appearance invented people off the page.
+
+    `who(name, sentence)` says who a flagged name belongs to (a scene ref, "thing", or
+    anything else for nobody here); `describe(ref)` gives that person's description.
+    Without them every flagged person's sentence is cut: never a placeholder word.
 
     Names the engine knows stay; so do a legacy campaign's established people (the caller
     widens `known` with them). Everything else is somebody the model conjured this turn,
@@ -1845,55 +1886,93 @@ def unname_strangers(text: str, known: set[str]) -> tuple[str, list[str]]:
         else:
             keep.append((start, end, matched, poss))
 
-    by_person: dict[str, str] = {}
+    # Who a flagged name belongs to, asked once per name (`who`): a scene ref, "thing"
+    # (a place, an object, a group: left exactly as written), or anything else (a person
+    # who is not here). Owner 2026-11-28: never a placeholder — the descriptors this used
+    # to paste in ("the stranger", "the onlooker", "the passer-by") read badly everywhere
+    # they landed. A name attached to somebody in the scene becomes that person's own
+    # description; a name that is nobody here takes its sentence with it, because there
+    # is nobody to describe and the narrator must not assert a person who does not exist.
+    resolved: dict[str, str] = {}
 
-    def _descriptor(matched: str) -> str:
-        key = re.sub(r"['’]s$", "", matched).strip().lower()
-        if key not in by_person:
-            by_person[key] = _STRANGER_WORDS[min(len(by_person),
-                                                 len(_STRANGER_WORDS) - 1)]
-        return by_person[key]
+    def _whose(stripped: str, at: int) -> str:
+        key = stripped.strip().lower()
+        if key not in resolved:
+            lo, hi = _sentence_of(at)
+            try:
+                resolved[key] = str(who(stripped.strip(), text[lo:hi]) or "") if who else ""
+            except Exception:  # noqa: BLE001 - an unanswered question is an unknown name
+                resolved[key] = ""
+        return resolved[key]
 
-    replaced = sorted({matched for _, _, matched, _ in spans})
-    # A cut leaves one space behind, not nothing — gluing "leans in." to "He waits."
-    # is what nothing produced.
-    edits: list[tuple[int, int, str]] = [(lo, hi, " ") for lo, hi in cut]
+    def _cut_sentence(at: int) -> None:
+        lo, hi = _sentence_of(at)
+        while hi < len(text) and text[hi] in "\"“”'‘’ ":
+            hi += 1
+        if (lo, hi) not in cut:
+            cut.append((lo, hi))
+
+    replaced: set[str] = set()
+    plain: list[tuple[int, int, str]] = []
     for start, end, matched, poss in keep:
-        if any(lo <= start < hi for lo, hi, _ in edits):
-            continue                       # inside a sentence already being cut
-        if not poss and _ATTRIBUTIVE_BEFORE.search(text[:start]) \
-                and re.match(r"\s+[a-z]", text[end:]):
-            # A capitalised word between "your" and a lowercase noun is a kind of thing,
-            # not a person: owner bug 2026-11-17 #8 (frag), "your Lucerne hammer" came back
-            # "your the stranger hammer". Lowercased, never replaced.
-            edits.append((start, end, matched.lower()))
+        stripped = re.sub(r"['’]s$", "", matched)
+        # A count or a possessive in front ("the two Orcs", "your Lucerne hammer") makes
+        # the word a kind or a thing, never one person: lowercased into a plain noun,
+        # which asserts nobody (owner 2026-11-28; owner bug 2026-11-17 #8).
+        if not poss and (_COUNTED_BEFORE.search(text[:start])
+                         or _ATTRIBUTIVE_BEFORE.search(text[:start])
+                         and re.match(r"\s+[a-z]", text[end:])
+                         or re.search(r"\b(?:your|his|her|their|my|our|its)\s+$",
+                                      text[:start], re.I)):
+            plain.append((start, end, matched.lower()))
             continue
-        descriptor = _descriptor(matched)
+        article = re.search(r"\b(?:the|a|an)\s+$", text[:start], re.I)
+        if article and not poss and matched.endswith("s") \
+                and not matched.endswith(("ss", "us", "is", "'s", "’s")):
+            # "the Orcs", "the Sisters": a plural after an article is a group or a kind.
+            plain.append((start, end, matched.lower()))
+            continue
+        res = _whose(stripped, start)
+        if res == "thing":
+            continue                       # a place or an object: left as written
+        label = str(describe(res) or "") if (describe and res and res != "absent") else ""
+        replaced.add(matched)
+        if not label and matched.endswith(("'s", "’s")):
+            # Somebody's men, somebody's cart: the owner goes and the thing stays, which
+            # asserts nobody — "the Reeve's men" → "the men" (2026-09-18, item 11).
+            tail = end + (1 if text[end:end + 1] == " " else 0)
+            plain.append((article.end(), tail, "") if article
+                         else (start, end, "The" if _opens_sentence(text, start) else "the"))
+            continue
+        if not label:
+            _cut_sentence(start)
+            continue
         before = text[:start].rstrip()
-        if before.endswith(","):
-            # Direct address — "Stay back, Vorgath!" — takes the bare word.
-            replacement = descriptor.split()[-1]
+        if before.endswith(",") and re.match(r"\s*[,.!?;:\"“”'‘’]", text[end:] or "."):
+            # Direct address — "Stay back, Vorgath!" — takes the description bare of its
+            # article: "Stay back, caravan guard!". Only when the name closes its clause:
+            # "Later, Vorgath grins" is not address.
+            replacement = re.sub(r"^(?:the|a|an)\s+", "", label, flags=re.I)
         else:
-            replacement = descriptor
+            replacement = label
             head = text[max(0, start - 24):start]
             if not head.strip() or re.search(r"[.!?]\s*[\"“”'‘’]?\s*$", head):
                 replacement = replacement[0].upper() + replacement[1:]
-        stripped = re.sub(r"['’]s$", "", matched)
         replacement += poss if matched.endswith(("'s", "’s")) and stripped else ""
-        # The article already in front is looked at. "the Reeve's men" → "the the
-        # stranger men" shipped (2026-09-18, item 11): the descriptor carries its own
-        # article, and a possessive after an article drops the owner and keeps the
-        # noun — "the men are trying to contain it". Without an article the owner
-        # becomes the descriptor's: "the stranger's men". Never "the the".
-        article = re.search(r"\b(?:the|a|an)\s+$", text[:start], re.I)
-        if article and matched.endswith(("'s", "’s")):
-            tail = end + (1 if text[end:end + 1] == " " else 0)
-            edits.append((article.end(), tail, ""))
-            continue
+        # The article already in front is the description's own: "the Reeve's men" was
+        # "the the stranger men" once (2026-09-18, item 11). A description with its own
+        # article replaces the old one; one without (a proper name) keeps nothing extra.
         if article:
-            edits.append((article.start(), end, replacement))
-            continue
-        edits.append((start, end, replacement))
+            plain.append((article.start(), end, replacement))
+        else:
+            plain.append((start, end, replacement))
+
+    # A cut leaves one space behind, not nothing — gluing "leans in." to "He waits."
+    # is what nothing produced.
+    edits: list[tuple[int, int, str]] = [(lo, hi, " ") for lo, hi in cut]
+    edits += [(a, b, r) for a, b, r in plain
+              if not any(lo <= a < hi for lo, hi in cut)]
+    replaced = sorted(replaced)
 
     out = text
     for start, end, replacement in sorted(edits, key=lambda e: -e[0]):
@@ -4092,6 +4171,10 @@ def invented_names(text: str, known: set[str]) -> list[str]:
             if re.split(r"['’]", low)[0] in _NOT_A_NAME:
                 continue
             if tok == first or tok in opens_speech:   # a sentence start proves nothing
+                continue
+            # A counted word is a kind, not a person ("the two Orcs", `_COUNTED_BEFORE`).
+            at = sentence.find(tok)
+            if at > 0 and _COUNTED_BEFORE.search(sentence[:at]):
                 continue
             if tok in placed:
                 continue

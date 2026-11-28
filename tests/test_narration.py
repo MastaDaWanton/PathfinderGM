@@ -28,6 +28,15 @@ KNOWN = {"Kesst Vayr", "the guildhand on the gate", "thug", "Pangrella", "Zhilak
 
 # --- Copying the examples ---------------------------------------------------------
 
+
+def _as(**people):
+    """`unname_strangers`' who/describe for a test: each name to a ref described as given;
+    any other name is somebody not here."""
+    refs = {name: f"c{i}" for i, name in enumerate(people, 2)}
+    labels = {f"c{i}": label for i, label in enumerate(people.values(), 2)}
+    return {"who": lambda name, sentence: refs.get(name, "absent"),
+            "describe": lambda ref: labels.get(ref, "")}
+
 def test_a_sentence_lifted_from_the_examples_is_caught(echoes):
     """Measured: "Two of them, come round the corner of the wall with saps out" — a
     sentence from prompts.EXAMPLES — appeared word for word in four separate turns
@@ -1282,9 +1291,10 @@ def test_an_invented_person_is_unnamed_before_the_player_meets_them():
     the name, the next turn's model never sees it — the recurrence dries up at source."""
     said = ("She glances at Vorgath. Vorgath stands behind her, his arms crossed. "
             "Vorgath's eyes narrow as the thug shifts.")
-    out, replaced = narration.unname_strangers(said, KNOWN_SMALL)
+    out, replaced = narration.unname_strangers(said, KNOWN_SMALL,
+                                               **_as(Vorgath="the bruiser"))
     assert "Vorgath" not in out
-    assert "the stranger" in out and "The stranger's eyes" in out
+    assert "at the bruiser" in out and "The bruiser's eyes" in out
     assert "thug" in out, "the real actor was touched"
 
 
@@ -1293,15 +1303,16 @@ def test_a_two_token_name_is_one_person():
     sentence-initial blind spot covers "Serath" elsewhere) — and half-replacing him
     produced "Serath the stranger"."""
     said = "The arch is empty until Serath Vale steps out of it, and Serath Vale waits."
-    out, _ = narration.unname_strangers(said, KNOWN_SMALL)
+    out, _ = narration.unname_strangers(said, KNOWN_SMALL,
+                                        **_as(**{"Serath Vale": "the archer", "Vale": "the archer"}))
     assert "Serath" not in out and "Vale" not in out
-    assert out.count("the stranger") == 2
+    assert out.count("the archer") == 2
 
 
 def test_a_vocative_takes_the_bare_word():
     said = "'Stay back, Kaida!' the guard shouts as Kaida draws her blade."
-    out, _ = narration.unname_strangers(said, KNOWN_SMALL)
-    assert "'Stay back, stranger!'" in out
+    out, _ = narration.unname_strangers(said, KNOWN_SMALL, **_as(Kaida="the smuggler"))
+    assert "'Stay back, smuggler!'" in out and "as the smuggler draws" in out
 
 
 def test_a_named_place_cuts_the_sentence_rather_than_garbling_it():
@@ -1319,8 +1330,8 @@ def test_a_glance_at_a_person_is_repaired_not_cut():
     version cut the whole glance because "at" was on the place list. Only of/into/near/
     toward name places strongly enough to cut over."""
     said = "She glances at Kaida and says nothing."
-    out, _ = narration.unname_strangers(said, KNOWN_SMALL)
-    assert out == "She glances at the stranger and says nothing."
+    out, _ = narration.unname_strangers(said, KNOWN_SMALL, **_as(Kaida="the smuggler"))
+    assert out == "She glances at the smuggler and says nothing."
 
 
 def test_two_strangers_do_not_collapse_into_one():
@@ -1328,8 +1339,9 @@ def test_two_strangers_do_not_collapse_into_one():
     value — a sentence led by "Kaida" shields every Kaida in it, which is the documented
     conservative blind spot, not a fixture for this test to trip over."""
     said = "The door opens and Kaida slips in while Marcellus counts the coins."
-    out, _ = narration.unname_strangers(said, KNOWN_SMALL)
-    assert "the stranger" in out and "the onlooker" in out
+    out, _ = narration.unname_strangers(
+        said, KNOWN_SMALL, **_as(Kaida="the smuggler", Marcellus="the moneylender"))
+    assert "the smuggler" in out and "the moneylender" in out
     assert "Kaida" not in out and "Marcellus" not in out
 
 
@@ -1940,7 +1952,7 @@ def test_a_place_name_is_not_a_stranger():
     text = ("'The Weaver's Rest is a place for those seeking a quiet word,' she says. "
             "Salt Market is closed. You could try Harrow Bridge, or ask Kaida.")
     assert invented_names(text, set()) == ["Kaida"]
-    out, _ = unname_strangers(text, set())
+    out, _ = unname_strangers(text, set(), **_as(Kaida="the smuggler"))
     assert "Weaver's Rest" in out and "Salt Market" in out and "Harrow Bridge" in out
     assert "Kaida" not in out
 

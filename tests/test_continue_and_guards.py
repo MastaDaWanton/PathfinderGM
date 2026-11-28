@@ -158,8 +158,12 @@ def test_the_renamer_minds_the_article_already_in_front():
     text = "Someone is making a scene at the gate, and the Reeve's men are trying to contain it."
     assert narration.unname_strangers(text, known)[0] == \
         "Someone is making a scene at the gate, and the men are trying to contain it."
-    assert narration.unname_strangers("The guard nods at the Reeve and spits.", known)[0] == \
-        "The guard nods at the stranger and spits."
+    # A present person under an unknown title is described, the article taken over by
+    # the description's own (owner 2026-11-28: never a placeholder).
+    assert narration.unname_strangers(
+        "The guard nods at the Reeve and spits.", known,
+        who=lambda name, sentence: "c2", describe=lambda ref: "the old reeve")[0] == \
+        "The guard nods at the old reeve and spits."
     assert "the the" not in narration.unname_strangers(text, known)[0]
 
 
