@@ -11655,6 +11655,17 @@ class Engine:
             return self._refuse(intent, f"{actor.name} has moved this round; Pinpoint "
                                         f"Targeting needs a shooter who stands still.")
         off_key = "" if dancing else str(intent.params.get("off_hand") or "").strip().lower()
+        # A natural attack already thrown this turn is not thrown again: a full attack with
+        # a weapon or the fist ends with the jaws (`Actor.natural_tail`), so "I stab him and
+        # bite" read as a full attack and a bite would otherwise roll them twice. A natural
+        # attack takes no iteratives (CRB, Combat, Natural Attacks).
+        if (weapon.get("natural") and not intent.params.get("reaction")
+                and self.scene.in_encounter and partial.get("attack_state") is None):
+            names = {weapon_key, str(weapon.get("name") or "").lower()}
+            if any(str(b.get("weapon") or "").lower() in names
+                   for o in self._acted_in_batch(actor, ("attack",)) for b in o.blows or ()):
+                return self._refuse(intent, f"{actor.name}'s {weapon['name'].lower()} has "
+                                            f"already struck this turn.")
         # A real weapon thrown (a dagger, a javelin, a throwing blade — anything with a
         # range increment): one throw, since the weapon leaves the hand with it, and the
         # weapon goes where it was thrown unless it returns (`_thrown_lands`, lane C2).
@@ -11987,9 +11998,21 @@ class Engine:
             sequence = sequence[:max(1, _fm_throw.copies(actor, weapon_key))]
         # Which hand each swing is (`hands`, parallel to `sequence`): a two-weapon full
         # attack's off-hand swings follow the primary hand's (`Actor.attack_plan`).
-        off_from = len(actor.attack_plan(weapon_key, True, choices)) if off_key else None
+        off_from = len(actor.attack_plan(weapon_key, True, choices, naturals=False))             if off_key else None
         hands = ([("primary" if n < off_from else "off") for n in range(len(sequence))]
                  if off_from is not None and full else [""] * len(sequence))
+        # The natural attacks a full attack ends with (`Actor.natural_tail`) are no hand of
+        # a two-weapon set: secondary instead, at -5 and half Strength (CRB, Combat,
+        # Natural Attacks). One already thrown this turn in another op is not thrown again.
+        swung = {str(b.get("weapon") or "").lower() for o in self._acted_in_batch(
+            actor, ("attack",)) for b in o.blows or ()}
+        keep = [n for n, (k, _i) in enumerate(sequence)
+                if not (actor.natural_beside(weapon_key, k)
+                        and {k, str((actor.natural_weapon(k) or {}).get("name", "")).lower()}
+                        & swung)]
+        sequence, hands = [sequence[n] for n in keep], [hands[n] for n in keep]
+        hands = ["" if actor.natural_beside(weapon_key, k) else h
+                 for (k, _i), h in zip(sequence, hands)]
         # Feinting Flurry forgoes the flurry's first swing for its feint (feat loop b4).
         sequence, hands = maneuver_feats.drop_first_swing(intent, sequence, hands)
         # One swing at a stated iterative. The combat panel lets a Blood Bender replace
@@ -12002,7 +12025,8 @@ class Engine:
             whole = actor.attack_plan(weapon_key, True, choices, off_key, defender=defender)
             at = min(int(it), len(whole) - 1)
             sequence = [whole[at]]
-            hands = [("primary" if at < off_from else "off") if off_from is not None else ""]
+            hands = ["" if actor.natural_beside(weapon_key, whole[at][0]) else
+                     ("primary" if at < off_from else "off") if off_from is not None else ""]
         # "An unarmed strike is always considered a light weapon" (CRB, Unarmed Attacks).
         off_light = bool(off_key) and (off_key == "unarmed" or bool(
             (actor.shield_bash(off_key) or actor.weapon(off_key)).get("light")))
@@ -12245,7 +12269,8 @@ class Engine:
                                                   thrown=thrown_any,
                                                   range_ft=self._gap_ft(actor, defender),
                                                   beside_weapons=self._beside_weapons(
-                                                      actor, weapon),
+                                                      actor, weapon) or actor.natural_beside(
+                                                      named_key, weapon_key),
                                                   choices=swing_choices, hand=hand,
                                                   off_light=off_light)
                 atk_mods = atk_mods + self._situational_attack_mods(
@@ -12616,7 +12641,9 @@ class Engine:
                                                         range_ft=self._gap_ft(actor,
                                                                               defender),
                                                         beside_weapons=self._beside_weapons(
-                                                            actor, weapon),
+                                                            actor, weapon)
+                                                        or actor.natural_beside(
+                                                            named_key, weapon_key),
                                                         choices=swing_choices, hand=hand))
                 rider_col = "" if dancing else str(weapon.get("rider_column") or "")
                 if rider_col:
@@ -29743,6 +29770,16 @@ class Engine:
         CRB, Shields). Ranged off hands (two hand crossbows) are refused here: the
         reload and range of a second launcher are not built."""
         main = actor.weapon(key)
+        # A natural attack is no hand's weapon (CRB, Combat, Natural Attacks): beside a
+        # weapon or the fist it joins the full attack as a secondary attack by itself
+        # (`Actor.natural_tail`), with no two-weapon penalty. The combat bar offered
+        # "bite in the off hand" and the goblin's bite and fist both took one
+        # (playtest 2026-11-27, row 9).
+        for k in (key, off):
+            nat = actor.natural_weapon(k)
+            if nat is not None:
+                return (f"The {nat['name'].lower()} is not held in a hand: it joins a full "
+                        f"attack with a weapon or the fist by itself, as a secondary attack.")
         if int(main.get("hands", 1) or 1) >= 2:
             return (f"The {main['name']} takes both hands, so there is no off hand to swing "
                     f"a second weapon with.")

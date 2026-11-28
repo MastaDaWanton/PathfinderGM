@@ -2808,7 +2808,7 @@ SkillHelp.use(() => FORGE && FORGE.opts && FORGE.opts.skill_help);
 // The whole race card, on demand: the forge's cards show one clipped line and a
 // details button, so twelve races fit on a screen.
 function showRaceCard(id) {
-  const r = FORGE && FORGE.opts.races.find(x => x.id === id);
+  const r = FORGE && FORGE.opts.races.find(x => x.key === id);
   if (!r) return;
   let box = document.getElementById("racecard");
   if (!box) {
@@ -2819,7 +2819,7 @@ function showRaceCard(id) {
   const mods = Object.entries(r.mods || {}).map(([a, v]) => `${a.toUpperCase()} ${v > 0 ? "+" : ""}${v}`).join(", ")
     || (r.choose || []).map(c => `${c.amount > 0 ? "+" : ""}${c.amount} ${c.from}`).join(", ") || "no adjustments";
   box.innerHTML = `<div class="sheet">
-    <h3>${esc(r.name)}${r.of ? ` <span class="pill now">of ${esc(r.of)}</span>` : ""}</h3>
+    <h3>${esc(r.name)}${r.source ? ` <span class="pill now">${esc(r.source)}</span>` : ""}</h3>
     <div class="why">${esc(r.type || "humanoid")} · ${esc(r.size)} · ${esc(r.speed)} ft · ${esc(mods)} · ${esc(r.rp)} RP (${esc(r.power || "")})</div>
     ${r.description ? `<p>${esc(r.description)}</p>` : ""}
     <p><b>Traits.</b> ${(r.trait_lines || r.traits || []).map(esc).join(" · ") || "none"}</p>
@@ -2977,7 +2977,7 @@ function featPicker() {
       Go back and fix what is named above.</p>`;
   return `
     <div class="budget ${f.feats.length > fb ? "over" : ""}">
-      <span>one for everyone${f.race === "human" ? ", one for a human" : ""}${
+      <span>one for everyone${(opts.races.find(r => r.key === f.race) || {}).id === "human" ? ", one for a human" : ""}${
         (opts.classes.find(c => c.id === f.class) || {}).bonus_feats_at_1
           ? ", a 1st-level bonus feat for the class" : ""}${
         (opts.level_one || {}).feats ? ", one extra (house rule)" : ""}</span>
@@ -3303,7 +3303,7 @@ function pointsSpent(f, opts) {
 // modifier, so anything here that reads a raw score disagrees with the server about the
 // character being built.
 function finalAbility(f, opts, ab) {
-  const race = opts.races.find(r => r.id === f.race);
+  const race = opts.races.find(r => r.key === f.race);
   let v = f.abilities[ab];
   if (race) {
     v += (race.mods && race.mods[ab]) || 0;
@@ -3333,7 +3333,7 @@ function ranksBudget(f, opts) {
   const intMod = abilityMod(f, opts, "int");
   // Asked of the race document's budget, never of its name — `f.race === "human"`
   // was the question here, and a world's own people could never answer it.
-  const race = opts.races.find(r => r.id === f.race);
+  const race = opts.races.find(r => r.key === f.race);
   return Math.max(1, cls.skill_ranks + intMod) + ((race && race.budget && race.budget.ranks) || 0)
     + (f.favoured_bonus === "skill" ? 1 : 0);
 }
@@ -3343,7 +3343,7 @@ function ranksBudget(f, opts) {
 // question here, and a homebrew class's 1st-level bonus feat was never counted), and the
 // house rule's extra feat when level 1 qualifies (`opts.level_one`).
 function featBudget(f, opts) {
-  const race = opts.races.find(r => r.id === f.race);
+  const race = opts.races.find(r => r.key === f.race);
   const cls = opts.classes.find(c => c.id === f.class);
   return 1 + ((race && race.budget && race.budget.feats) || 0)
     + ((cls && cls.bonus_feats_at_1) || 0) + ((opts.level_one || {}).feats || 0);
@@ -3376,7 +3376,7 @@ function paneForge() {
 
 function paneForgeWho() {
   const { opts, form: f } = FORGE;
-  const race = opts.races.find(r => r.id === f.race);
+  const race = opts.races.find(r => r.key === f.race);
   const cls = opts.classes.find(c => c.id === f.class);
   const spent = pointsSpent(f, opts);
   const rb = ranksBudget(f, opts), fb = featBudget(f, opts), sc = spellCap(f, opts);
@@ -3428,17 +3428,18 @@ function paneForgeWho() {
       priced from the Race Builder — then the Core Rulebook's own${opts.races.some(r => !r.of)
         ? "" : ", which this table has turned off on the Rulesets bench"}.</p>` : ""}
     <div class="cards tight races">${opts.races.map(r => `
-      <button class="card pick ${f.race === r.id ? "on" : ""}" data-crrace="${esc(r.id)}"
+      <button class="card pick ${f.race === r.key ? "on" : ""}" data-crrace="${esc(r.key)}"
               ${opts.race_rp && r.rp > opts.race_rp ? `disabled title="${esc(r.rp)} RP: above this table's ${esc(opts.race_rp)} RP tier"` : ""}
               style="${opts.race_rp && r.rp > opts.race_rp ? "opacity:.45" : ""}">
-        <h3>${esc(r.name)}${r.of ? ` <span class="pill now">of ${esc(r.of)}</span>` : ""}${
+        <h3>${esc(r.name)}${opts.races.some(x => x.of) && r.source
+          ? ` <span class="pill now">${esc(r.source)}</span>` : ""}${
           r.converted ? ` <span class="unread">unreviewed</span>` : ""}</h3>
         <div class="stat">${esc(r.size)} · ${esc(r.speed)} ft · ${
           esc(Object.entries(r.mods || {}).map(([a, v]) => `${a.toUpperCase()} ${v > 0 ? "+" : ""}${v}`).join(", "))
           || (r.choose || []).map(c => `${c.amount > 0 ? "+" : ""}${esc(c.amount)} ${esc(c.from)}`).join(", ")
           || "no adjustments"} · ${esc(r.rp)} RP</div>
         <div class="traits clip">${(r.trait_lines || r.traits || []).map(esc).join(" · ")}</div>
-        <span class="quiet cardinfo" data-crinfo="${esc(r.id)}" data-tut="cr-details" title="the whole card">details</span>
+        <span class="quiet cardinfo" data-crinfo="${esc(r.key)}" data-tut="cr-details" title="the whole card">details</span>
       </button>`).join("")}</div>
     ${race && (race.choose || []).length ? `
       <p class="note" style="margin-top:44px">A ${esc(race.name.toLowerCase())} places ${race.choose.length === 1
@@ -3589,7 +3590,7 @@ function paneForgeWho() {
       <span>ranks${cls ? ` (${esc(cls.skill_ranks)} class${esc((() => {
         // Asked of the race document, as `ranksBudget` is — `f.race === "human"` named
         // one race and a world's own skilled people never showed their rank here.
-        const r = opts.races.find(x => x.id === f.race);
+        const r = opts.races.find(x => x.key === f.race);
         const n = (r && r.budget && r.budget.ranks) || 0;
         return n ? ` +${n} ${(r.name || "race").toLowerCase()}` : "";
       })())} + Int)` : ""}. More arrive with every level, on the Class tab.</span>
@@ -3861,14 +3862,14 @@ document.addEventListener("click", async e => {
     if (world) {
       // A different world offers different races; the rest of the form stands.
       FORGE.world = world.dataset.crworld;
-      const wasRace = FORGE.opts.races.find(r => r.id === f.race);
+      const wasRace = FORGE.opts.races.find(r => r.key === f.race);
       FORGE.opts = await (await fetch(`/api/create/options?world=${encodeURIComponent(FORGE.world)}`)).json();
       // Changing the world takes the old world's peoples away with it, and dropping the
       // race in silence is how somebody ends up on the next page being told to choose a
       // race they believe they chose — reported 2026-09-20 as "its telling me to pick
       // things ive already picked", and reproduced: catfolk to "" with the class intact.
       FORGE.dropped = "";
-      if (!FORGE.opts.races.some(r => r.id === f.race)) {
+      if (!FORGE.opts.races.some(r => r.key === f.race)) {
         if (f.race) FORGE.dropped = (wasRace && wasRace.name) || f.race;
         f.race = ""; f.choices = []; f.heritage = "";
       }

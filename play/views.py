@@ -1082,17 +1082,20 @@ def _attack_options(pc) -> dict:
     def plan(choices=(), off="") -> list[dict]:
         out = []
         whole = pc.attack_plan(held, True, choices, off)
-        first_off = len(pc.attack_plan(held, True, choices)) if off else len(whole)
+        first_off = len(pc.attack_plan(held, True, choices, naturals=False))             if off else len(whole)
         light = bool(off) and (off == "unarmed"
                                or bool((pc.shield_bash(off) or pc.weapon(off)).get("light")))
         for n, (key, it) in enumerate(whole):
-            hand = ("off" if n >= first_off else "primary") if off else ""
+            # The body's natural attacks at the end are secondary, no hand's (`natural_tail`).
+            beside = pc.natural_beside(held, key)
+            hand = "" if beside else ("off" if n >= first_off else "primary") if off else ""
             try:
                 total = sum(m.value for m in pc.attack_modifiers(
-                    key, it, choices=choices, hand=hand, off_light=light))
+                    key, it, choices=choices, hand=hand, off_light=light,
+                    beside_weapons=beside))
             except Exception:  # noqa: BLE001 — the engine recomputes at the swing
                 total = 0
-            out.append({"bonus": total, "weapon": key, "hand": hand})
+            out.append({"bonus": total, "weapon": key, "hand": hand, "secondary": beside})
         return out
 
     plans = {"": plan()}

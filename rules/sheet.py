@@ -419,6 +419,9 @@ OFF_HAND_FULL_STRENGTH = "two_weapon.off_hand.full_strength"
 # weapon's -4 here, a worn armour's or shield's check penalty on attacks in
 # `armour.attack_penalties`.
 NONPROFICIENCY_HALVED = "proficiency.nonproficient.halved"
+# Multiattack's tag (content/feats/mechanics/b7-fixes.json): a secondary natural attack's
+# -5 becomes -2 (`attack_modifiers`).
+MULTIATTACK = "attack.natural.multiattack"
 # The attack options a swing may declare (lane D, 2026-11-22), in the order the combat
 # bar offers them, each a boolean on the attack op (rules/intents.py) that a feat or
 # class-feature document's `choice` names and whose numbers that document carries. The
@@ -4175,28 +4178,14 @@ class Actor:
         m = re.match(FEAT_TARGET_RE, feat.strip(), re.IGNORECASE)
         return m.group("target").strip().lower() if m else None
 
-    def natural_weapon(self, key: str) -> dict | None:
-        """A natural attack the race document grants — claws, a bite, a sting — as a
-        weapon the sheet can swing, its die by this body's size.
-
-        Built here rather than in the weapons table for the same reason a granted
-        weapon is: the table cannot know who is asking, and a Small Korvu's claws are
-        not a Medium one's. Aliases are the key and the name, singular or plural, so
-        "claw", "claws" and "my talons" all reach the same entry (talons are claws).
-        A natural weapon is always proficient — it is the body.
-        """
-        from . import weapons as weapons_mod
-
+    def _natural_doc(self) -> dict:
+        """The document this body's natural attacks are read from: a companion's bond or
+        the race, with what effects and feats lend it in front (`natural_weapon`)."""
         # An animal companion's body is its own document, in the same shape — a wolf's
         # bite with its die by size (`rules/animal_companion.py`) — and it is asked first,
         # because a body with no race reads as the default one.
         from . import animal_companion
 
-        want = " ".join(str(key or "").split()).lower()
-        want = {"talon": "claws", "talons": "claws", "claw": "claws", "fangs": "bite",
-                "teeth": "bite", "horns": "gore", "horn": "gore", "tail": "tail slap",
-                "pincer": "pincers", "tentacles": "tentacle", "wing buffet": "wings",
-                "wing": "wings"}.get(want, want)
         # A body an effect is holding — a wild shape's wolf, a rage's animal-fury bite —
         # before the body the race document describes: the form is the body while it
         # holds, and the effect's removal takes the jaws with it (law 2). The effect
@@ -4212,6 +4201,79 @@ class Actor:
         doc = animal_companion.natural_weapon_doc(self) or self._race_doc() or {}
         if borrowed:
             doc = {**doc, "weapons": borrowed + list(doc.get("weapons") or ())}
+        return doc
+
+    # Natural attacks that need a hand: "you cannot make a claw attack and also use that
+    # hand to make attacks with a longsword" (CRB, Combat, Natural Attacks).
+    # shortcut: claws alone are counted as hands; a slam or pincers on a world's people
+    # may be arms too — upgrade when the race grammar says which limb an attack uses.
+    _HAND_ATTACKS = frozenset({"claws"})
+    # Bestiary, Universal Monster Rules, Rake: "can only be used while the monster is
+    # grappling", never in an ordinary full attack.
+    _GRAPPLE_ONLY = frozenset({"rake"})
+
+    def natural_tail(self, weapon_key: str | None = None, off_hand: str = "") -> list[str]:
+        """The natural attacks a full attack with `weapon_key` (and `off_hand`) adds, one
+        key per swing, every one secondary.
+
+        CRB, Combat, Natural Attacks: "You can make attacks with natural weapons in
+        combination with attacks made with a melee weapon and unarmed strikes, so long as
+        a different limb is used for each attack ... all of your natural attacks are
+        treated as secondary natural attacks, using your base attack bonus minus 5 and
+        adding only 1/2 of your Strength modifier on damage rolls"
+        (d20pfsrd.com/gamemastering/combat/). Until 2026-11-28 a character's full attack
+        was one weapon, so a goblin with a bite either held it as a hand weapon or never
+        bit at all. Nothing when the swing is itself natural (that body's own full attack,
+        `attack_sequence`) or printed (a stat block carries its own option). An unarmed
+        strike holds no hand here: it may be a kick or a knee."""
+        key = (weapon_key or self.wielded_key()).strip().lower()
+        if self.natural_weapon(key) is not None or self.weapon(key).get("stat_block"):
+            return []
+        doc = self._natural_doc()
+        if not doc.get("weapons"):
+            return []
+        busy = 0 if key == "unarmed" else int(self.weapon(key).get("hands", 1) or 1)
+        off = str(off_hand or "").strip().lower()
+        if off and off != "unarmed":
+            busy += 1
+        shield = str(self.shield or "none").strip().lower()
+        if shield not in ("", "none", "buckler") and off != "shield":
+            busy += 1
+        out: list[str] = []
+        for w in doc["weapons"]:
+            name = " ".join(str(w.get("key") or w.get("name") or "").split()).lower()
+            if not name or name in self._GRAPPLE_ONLY or self.natural_weapon(name) is None:
+                continue
+            n = max(1, int(w.get("count", 1) or 1))
+            if name in self._HAND_ATTACKS:
+                n, busy = max(0, n - busy), max(0, busy - n)
+            out += [name] * n
+        return out
+
+    def natural_beside(self, held: str | None, swing: str) -> bool:
+        """Whether `swing` is a natural attack riding a full attack made with `held`, a
+        weapon or the fist (`natural_tail`): secondary, and no hand of a two-weapon set."""
+        return (self.natural_weapon(swing) is not None
+                and self.natural_weapon(held or self.wielded_key()) is None)
+
+    def natural_weapon(self, key: str) -> dict | None:
+        """A natural attack the race document grants — claws, a bite, a sting — as a
+        weapon the sheet can swing, its die by this body's size.
+
+        Built here rather than in the weapons table for the same reason a granted
+        weapon is: the table cannot know who is asking, and a Small Korvu's claws are
+        not a Medium one's. Aliases are the key and the name, singular or plural, so
+        "claw", "claws" and "my talons" all reach the same entry (talons are claws).
+        A natural weapon is always proficient — it is the body.
+        """
+        from . import weapons as weapons_mod
+
+        want = " ".join(str(key or "").split()).lower()
+        want = {"talon": "claws", "talons": "claws", "claw": "claws", "fangs": "bite",
+                "teeth": "bite", "horns": "gore", "horn": "gore", "tail": "tail slap",
+                "pincer": "pincers", "tentacles": "tentacle", "wing buffet": "wings",
+                "wing": "wings"}.get(want, want)
+        doc = self._natural_doc()
         if not doc:
             return None
         for w in doc.get("weapons") or ():
@@ -4505,7 +4567,10 @@ class Actor:
         # secondary tail slap rolled at full base attack, as a primary bite does.
         share = self.strength_share(w, beside_weapons)
         if not printed and self.flat_attack is None and w.get("natural") and share == 0.5:
-            mods.append(Modifier(-5, f"{w['name']}, secondary natural attack"))
+            # Multiattack (Bestiary): "secondary attacks with natural weapons take only a
+            # -2 penalty" — its document's tag.
+            mods.append(Modifier(-2 if self.has_state(MULTIATTACK) else -5,
+                                 f"{w['name']}, secondary natural attack"))
         # Declared with the swing, like Power Attack, and charged whether the numbers
         # are derived or printed: a thug's stat-block bonus assumes the sap does what
         # a sap does, so swinging it to kill is still the -4 the book asks.
@@ -4693,7 +4758,8 @@ class Actor:
 
     def attack_plan(self, weapon_key: str | None = None,
                     full_attack: bool = False, choices=(),
-                    off_hand: str = "", defender=None) -> list[tuple[str, int]]:
+                    off_hand: str = "", defender=None,
+                    naturals: bool = True) -> list[tuple[str, int]]:
         """Every swing of this attack, as (weapon key, iteration) in the order thrown.
 
         A character's full attack is one weapon at falling bonuses, which is what
@@ -4706,6 +4772,10 @@ class Actor:
         (the book's "or" separates options; its commas are one full attack), each entry
         swung as often as `statblock_attacks.swings` reads off the print. A single attack
         is the named entry's first, best swing.
+
+        A character's full attack with a weapon or the fist ends with the body's natural
+        attacks, each secondary (`natural_tail`); `naturals=False` leaves them off, for
+        the callers that count where the off hand begins.
         """
         key = (weapon_key or self.wielded_key()).strip().lower()
         w = self.weapon(key)
@@ -4721,6 +4791,8 @@ class Actor:
                 ctx = self._roll_context(off, two_weapon="off",
                                          **_declared(False, choices))
                 plan += [(off, i) for i in range(1 + self.off_hand_count(ctx))]
+            if full_attack and naturals:
+                plan += [(k, 0) for k in self.natural_tail(key, off_hand)]
             return plan
         if not full_attack:
             return [(printed["key"], 0)]
@@ -10736,6 +10808,13 @@ def from_dict(data: dict, ref: str | None = None) -> Actor:
                 "could not be read or no longer lists it); fighting unarmed",
                 a.name, a.equipped, a.race)
             a.equipped = "unarmed"
+    # A player character's natural attack is never in hand: it joins the full attack by
+    # itself (`natural_tail`). Saves forged before 2026-11-28 hold the race's bite there
+    # (`creation.build` wrote `weapons[0]`), and her goblin's full attack rolled it as the
+    # primary hand of a two-weapon set at -4 (playtest 2026-11-27, row 9). The hands were
+    # empty, so they become the fist. A beast's bite stays its default swing.
+    if a.kind == "pc" and a.equipped and str(a.equipped).strip().lower() != "unarmed"             and a.natural_weapon(str(a.equipped)) is not None:
+        a.equipped = "unarmed"
     # After the effects, never before: a save written while a Constitution buff was
     # standing carries a maximum that already includes it, so the rolled base is the
     # saved total minus whatever Constitution contributes with everything loaded. Do it
