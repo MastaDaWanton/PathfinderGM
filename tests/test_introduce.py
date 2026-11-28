@@ -251,7 +251,7 @@ def test_our_own_face_line_is_not_read_as_an_invented_name():
 
     line = narration.a_face_for("seasoned traveler",
                                 "Korvu: Somewhere in the middle of life; a limp.")
-    assert "Korvu people: somewhere in the middle of life" in line
+    assert line == "The seasoned traveler is somewhere in the middle of life, with a limp."
     assert not [f for f in narration.review(line, pc_name="Kesst Vayr",
                                             known_names={"Korvu"}).findings
                 if f.kind == "invented-name"]

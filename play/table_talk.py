@@ -307,9 +307,12 @@ JOBS = {
     # Only "always" asks on a quiet turn, and the owner's first test of it (2026-11-07,
     # the dance with the wagon master) got the dash: the GM "chose silence" on the one
     # setting that promises a line every turn. So a quiet turn is a short line, never none.
+    # No question back: beats end on the scene (owner, 2026-11-28), and with the beat's
+    # "What do you do?" gone the quiet line asked it instead on every turn of the live
+    # check ("What's the plan for the bridge?", "What do you do first at the altar?").
     "quiet": "Nothing big happened. Say one short thing a GM would say across the table "
-             "now: a reaction to what they did, or a question back to them about what "
-             "they do next. Never repeat what the story already said.",
+             "now: a reaction to what they did. Do not ask them what they do next. Never "
+             "repeat what the story already said.",
 }
 
 
@@ -328,7 +331,7 @@ def _mend_ask(why: str) -> str:
         # "Nice try", dropped whole, and the GM skipped a turn on "always".
         word = why.split(": ", 1)[1]
         return (f'Say it again without the word "{word}" or any other praise. React to '
-                f"what they did, or ask what they do next.")
+                f"what they did.")
     if why == "a number":
         return "Say it again with no numbers in it at all."
     if why == "too long":

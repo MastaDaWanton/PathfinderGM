@@ -685,7 +685,7 @@ def encounter_scene(c, enc: dict, haul: list[dict], place: str, when: str,
         got = _narrate(messages, cfg, schema=_SCENE_SCHEMA, num_predict=420)
         text = str((got or {}).get("narration") or "").strip() if isinstance(got, dict) \
             else ""
-        # The question is the table's to ask, once, after the scene ("What do you do?").
+        # Beats end on the scene (owner, 2026-11-28): a closing question is taken off.
         return re.sub(r"\s*[^.!?]*\?\s*$", "", text).strip()
 
     def check(text: str) -> list[str]:
@@ -1468,7 +1468,6 @@ def craft_action(request):
         scene, scene_notes = encounter_scene(c, enc, haul, place, when, cfg)
         if scene:
             c.transcript.append({"who": "gm", "kind": "setup", "text": scene})
-    c.transcript.append({"who": "gm", "text": "What do you do?"})
     c.suggestions = suggestions
 
     # 5. The excursion reaches the model's memory. It wrote only the transcript, so the

@@ -292,6 +292,16 @@ ONLY_WHEN_NAMED = frozenset({"the laboratory"})
 # where the watch stands" for a junction two streets off (owner report 2026-11-01, turn
 # 60). A city always has "the gate" (`ALWAYS_BY_SCALE`), so no city lost its way in.
 ENTRANCES = ("the gate", "the way in", "the bridge", "the docks")
+# What a settlement's own facts say about each entrance, in this app's words about its own
+# place kinds (`facts_naming`). Not the place's line: those are our templates too, and
+# matched word for word they pulled 31 of 256 Aurvantis town-and-entrance pairs through
+# "reaches", "watching" and "house" (critic pass, 2026-11-28).
+ENTRANCE_WORDS = {
+    "the bridge": ("bridge", "river", "toll", "ford"),
+    "the docks": ("dock", "harbor", "harbour", "quay", "wharf", "pier", "ship"),
+    "the gate": ("gate", "wall", "toll"),
+    "the way in": ("road", "toll"),
+}
 # The guildhall joined the list 2026-09-16, and it was this app's own checker that put it
 # there. `the-patron` is a shipped scheme whose `books` step fires `at($hall)`, and a
 # settlement with no hall is one where that step never fires and the quest quietly stalls
@@ -3524,3 +3534,33 @@ def leather_bench_here(scene, actor, known=()) -> dict:
     return {"at": "tannery" if tannery is not None else "field" if kit else None,
             "tannery": tannery, "field_kit": kit, "tiers": tiers,
             "vats": tannery is not None, "refused": refused}
+
+
+def facts_naming(settlement, place, cap: int = 2) -> list[str]:
+    """The settlement's own facts that name this entrance's kind of thing, in the
+    world's order, none contained in one already taken.
+
+    Owner note 6 of 2026-11-27: Branford's bridge is "Over the water, and tolled either
+    way", and Branford "grown into a village on the strength of its river tolls", with
+    "Ongoing friction over control of a trade toll" — and "I go to the bridge" said none
+    of it, so the page invented "a wide span over a long drop". A set comparison of the
+    world's words with the entrance's kin words (`ENTRANCE_WORDS`; `cards.keys_from`,
+    stemmed as the finder stems, `population._stem`), never a reading of anybody's
+    English. A place that is no entrance names nothing."""
+    from . import cards
+    from .population import _stem
+
+    kin = ENTRANCE_WORDS.get(" ".join(str(getattr(place, "name", "") or "").split()).lower())
+    want = {_stem(k) for k in kin or ()}
+    if not want:
+        return []
+    out: list[str] = []
+    for value in (getattr(settlement, "facts", None) or {}).values():
+        said = " ".join(str(value or "").split()).strip().rstrip(".")
+        if not said or any(said.lower() in o.lower() for o in out):
+            continue
+        if want & {_stem(k) for k in cards.keys_from(said)}:
+            out = [o for o in out if o.lower() not in said.lower()] + [said]
+        if len(out) >= cap:
+            break
+    return out

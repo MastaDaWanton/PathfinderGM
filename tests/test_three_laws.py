@@ -882,6 +882,12 @@ _READS_MECHANICS = {
         "2026-11-23 O4): any act's biome effect with a new place — a walk, a venture, a "
         "hex — the same test as `arriving`, wider. Nothing it reads reaches the narrator; "
         "the arrival reaches it as the tell.",
+    "gm/agent.py:_walked_through":
+        "feeds the crowd cut, a repair that runs AFTER the prose: the names of the places "
+        "a walk passed (`went_by`), so a cut sentence that carried the route is replaced "
+        "by the engine's own route sentence (owner note 5, 2026-11-27: the shrine walk "
+        "lost its only route sentence). Place names, no number; what reaches the page is "
+        "the tell's own sentence.",
     "gm/agent.py:_who_was_asked":
         "decides WHO answers a question asked before a walk (playtest 2026-11-16 N6), "
         "read off the walk's own biome effects: the place ids it left, where the person "

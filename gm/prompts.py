@@ -37,7 +37,7 @@ from rules.tables import DC_BANDS, MANEUVERS
 # That is the World Bible lesson in its natural habitat: instruction volume loses to
 # demonstration volume, and the fix is the ratio rather than the wording. Each narration
 # below now does four things — picks up what just happened, puts the player somewhere with
-# their senses, lets the world push back, and hands the turn over with a real question —
+# their senses, lets the world push back, and ends on the moment the player must answer —
 # and the four are *shown* rather than listed, because a prompt that lists them produces
 # four dutiful paragraphs in that order every single time.
 # The worked examples used to cast real templates — a guildhand under the lamp, thugs in
@@ -94,7 +94,7 @@ EXAMPLES = [
                 "not looked up in some while. The wall is eight feet of slick masonry with "
                 "a hand's width of ledge along the top, and the light will be back across "
                 "it in about as long as it takes to breathe twice. The lamp is at the far "
-                "end of its arc now. What do you do?"
+                "end of its arc now."
             ),
             "suggestions": [
                 "I go now, while the lamp is away",
@@ -137,8 +137,7 @@ EXAMPLES = [
                 "of a man giving you a sentence he was handed. <say who=c1 to=you>'The guild has always paid.'</say> "
                 "Then his eyes come up and hold yours a moment too long, and flick past "
                 "your shoulder to the door, and back. Whatever the true answer is, he has "
-                "just decided you are the kind of trouble that might make him say it. Do "
-                "you press him, or let it lie?"
+                "just decided you are the kind of trouble that might make him say it."
             ),
             "suggestions": [
                 "I press him on who really pays",
@@ -159,7 +158,7 @@ EXAMPLES = [
                 "man he was speaking to, weight on the wrong foot, and there is a crate at "
                 "his heel he has forgotten about. Rain runs off the lamp above and makes a "
                 "curtain of light between the two of you. He has not got the blade clear "
-                "yet. How do you come at him?"
+                "yet."
             ),
             "suggestions": [
                 "I go straight in before he can set his feet",
@@ -187,7 +186,7 @@ EXAMPLES = [
                 "his ankle and takes his heel off the ground; he grabs for the doorframe, "
                 "misses it by the width of a hand, and his free arm comes round hard "
                 "towards the side of your head to take you down with him. Both of you are "
-                "committed now. What do you do with the moment?"
+                "committed now."
             ),
             "suggestions": [
                 "I put him down and step clear",
@@ -220,7 +219,7 @@ EXAMPLES = [
                 "sap swing loose on its cord and it knocks twice against his thigh as he "
                 "comes. The other says nothing at all, and fans wide to your off side "
                 "where the light does not reach. The alley is nine feet across and there is "
-                "a stack of empty barrels at your left shoulder. Which of them do you watch?"
+                "a stack of empty barrels at your left shoulder."
             ),
             "suggestions": [
                 "I watch the quiet one going wide",
@@ -249,7 +248,7 @@ EXAMPLES = [
                 "between the upper storeys, a dog barking itself hoarse behind a gate, the "
                 "river smell coming up strong. You stop under an archway with your hands on "
                 "your knees. Behind you there is nothing but rain on stone. You have lost "
-                "them, and the better part of an hour with them. Where do you go now?"
+                "them, and the better part of an hour with them."
             ),
             "suggestions": [
                 "I find somewhere out of the wind and rest",
@@ -277,7 +276,7 @@ EXAMPLES = [
                 "themselves. The ache under your ribs settles into something you can sleep "
                 "through. When you open your eyes the sky over the roofline has gone the "
                 "colour of dirty milk and the bells are starting. It is morning, and "
-                "nobody found you in the night. What is the first thing you do?"
+                "nobody found you in the night."
             ),
             "suggestions": [
                 "I check my gear before I move",
@@ -303,8 +302,7 @@ EXAMPLES = [
                 "and then the grip under your ribs eases by degrees and the shivering in "
                 "your hands starts to settle. Out in the street somebody is going door to "
                 "door, three knocks each time, working their way along. The flask is empty "
-                "now and you are steadier than you were. Do you move, or wait and see who "
-                "is knocking?"
+                "now and you are steadier than you were. The knocking is two doors off."
             ),
             "suggestions": [
                 "I move before they reach this door",
@@ -341,7 +339,7 @@ EXAMPLES = [
                 "not floor: it is packed earth, and it has been dug over recently, and not "
                 "carefully. Something has been buried here in a hurry. Behind you, up the "
                 "steps, the door you came through swings a hand's width on its hinge and "
-                "stops. Where do you look first?"
+                "stops."
             ),
             "suggestions": [
                 "I dig where the earth is freshest",
@@ -361,7 +359,7 @@ EXAMPLES = [
                          "sealing wax, a purse with almost nothing in it, and a bundle of "
                          "letters tied with a bootlace, the top one addressed in a hand "
                          "you have seen before and cannot place. Out in the yard, the "
-                         "talking has stopped. How much do you take?",
+                         "talking has stopped.",
             "suggestions": [
                 "I take the letters and shut the drawer",
                 "I read the top one where I stand",
@@ -391,8 +389,7 @@ EXAMPLES = [
                 "<say who=c1 to=you>'I will give you one. And if I hear it anywhere but from your mouth to "
                 "mine, I will not need to send anyone after you — I will simply say where "
                 "you were on the night of the fire, and let the guild do it.'</say> She waits, "
-                "and the offer is on the table between you, and it has a price on it. Do "
-                "you take it?"
+                "and the offer is on the table between you, and it has a price on it."
             ),
             "suggestions": [
                 "I take the name, and the risk with it",
@@ -425,8 +422,7 @@ EXAMPLES = [
                 "far bank has started ringing a handbell, slowly, the way you would to be "
                 "heard rather than to raise an alarm. He runs his thumb along the edge he "
                 "has just made and looks at you properly for the first time. <say who=c1 to=you>'You're not "
-                "from the lock,'</say> he says. <say who=c1 to=you>'So what do you want with it?'</say> What do you tell "
-                "him?"
+                "from the lock,'</say> he says. <say who=c1 to=you>'So what do you want with it?'</say>"
             ),
             "suggestions": [
                 "I tell him the truth about why I am here",
@@ -454,7 +450,7 @@ EXAMPLES = [
                 "needle, and when you are close enough he lifts his chin a fraction, which "
                 "on this quay is as good as an invitation. You crouch by the hull and ask "
                 "him whether he knows the river past the weir; he finishes the knot he is "
-                "on before his eyes come up to yours. What do you tell him you want there?"
+                "on before his eyes come up to yours."
             ),
             "suggestions": [
                 "I ask him what lies past the weir",
@@ -485,8 +481,7 @@ EXAMPLES = [
                 "standing than he "
                 "looked sitting, and he does not say anything at all: his right hand is "
                 "already a fist and already coming round at the side of your head, and "
-                "the men at the next table push their chairs back to give him the room. "
-                "What do you do?"
+                "the men at the next table push their chairs back to give him the room."
             ),
             "suggestions": [
                 "I duck under it and hit him back",
@@ -541,8 +536,7 @@ COMBAT_EXAMPLES = [
             "narration": "You come inside his reach before he can get the swing going. "
                          "The other one is already moving round the crates on your blind "
                          "side, quick for his size. There is a lamp bracket at head height "
-                         "between you and him, and it is not fixed to anything much. Which "
-                         "of them do you deal with?",
+                         "between you and him, and it is not fixed to anything much.",
             "suggestions": ["I finish the one in front of me",
                             "I bring the bracket down on the other",
                             "I get the crates between me and both of them"],
@@ -557,7 +551,7 @@ COMBAT_EXAMPLES = [
                          "cold through the coat. He does not rush it — he comes on flat "
                          "feet with the blade low, taking the angle away from you a step "
                          "at a time. There is broken crockery underfoot on his side of the "
-                         "floor and he has not looked down once. What do you do?",
+                         "floor and he has not looked down once.",
             "suggestions": ["I wait for him to step on it",
                             "I go at him before he sets himself",
                             "I look for a way along the wall"],
@@ -571,7 +565,7 @@ COMBAT_EXAMPLES = [
                          "across, but it goes at him. He gets a hand down and the whole "
                          "thing catches him at the hip, and for a moment he is tangled and "
                          "the doorway behind him is clear. His friend is still coming, and "
-                         "closer than he was. Do you take the door?",
+                         "closer than he was.",
             "suggestions": ["I go through the door while he is tangled",
                             "I put him down while he cannot move",
                             "I turn and meet the other one"],
@@ -593,7 +587,7 @@ COMBAT_EXAMPLES = [
                          "opened his eyebrow to the bone, and blood has run into the eye so "
                          "he fights half blind, spitting red through a split lip. The "
                          "forearm he holds up is laid open from the wrist. Behind you the "
-                         "door bangs — somebody has come in. Do you finish him or turn round?",
+                         "door bangs — somebody has come in.",
             "suggestions": ["I finish him now", "I turn to see who came in",
                             "I get where I can see both"],
             "intents": [{"op": "attack", "actor": "pc", "target": "c1",
@@ -607,7 +601,7 @@ COMBAT_EXAMPLES = [
                          "shutters open on a drop you have not measured. Behind you he "
                          "comes after you rather than letting you go, and he is faster over "
                          "open floor than he was in the press. Below the sill there is a "
-                         "cart, or something the shape of a cart, in the dark. Do you go?",
+                         "cart, or something the shape of a cart, in the dark.",
             "suggestions": ["I go through and take the drop",
                             "I turn at the sill and meet him",
                             "I shutter it in his face and find another way"],
@@ -648,9 +642,9 @@ slavishly — they are what a turn is made of:
            than they declared
   SENSE    two or three concrete things: what is heard, smelt, felt underfoot, not seen
   PUSH     somebody or something acts — an NPC moves, the weather turns, a door closes
-  TURN     hand it back by asking what they DO. Never what they see, notice, feel or
-           find — the player cannot perceive anything you have not already written,
-           so a question about their senses is you asking them to write the room.
+  TURN     stop on the moment that is the player's to answer. Never ask them a
+           question — not what they do, and never what they see, notice, feel or
+           find: the player cannot perceive anything you have not already written.
 
 Which of them carries the weight depends on the situation. Some shapes that work:
 
@@ -1976,7 +1970,7 @@ CARRY_ON_EXAMPLES: list[dict] = [
             "first punch lands wet. The smith does not look up from the tongs. Somebody "
             "in the yard shouts for the watch, and somebody else shouts that there is no "
             "watch on a rest-day, and the two on the floor go on hitting each other in "
-            "the dust between the anvil and the trough. What do you do?")},
+            "the dust between the anvil and the trough.")},
     },
     {
         "player": CARRY_ON,
@@ -1987,7 +1981,7 @@ CARRY_ON_EXAMPLES: list[dict] = [
             "beside the other two. His girl comes out with the pail and stops when she "
             "sees you, then goes on to the trough as if she had not. The rain has got "
             "into the ruts. <say who=c1 to=you>'If you are still here on the third,'</say> he says, <say who=c1 to=you>'stand where "
-            "I can see you.'</say> What do you do?")},
+            "I can see you.'</say>")},
     },
     {
         "player": CARRY_ON,
@@ -1998,7 +1992,7 @@ CARRY_ON_EXAMPLES: list[dict] = [
             "The woman beside you finishes her bread, brushes her hands, and stands. "
             "<say who=c2 to=you>'They will want the square cleared by noon,'</say> she says, to you, and goes "
             "down the steps toward the market. Two of the guard come up the street the "
-            "other way, and one of them is already looking at you. What do you do?")},
+            "other way, and one of them is already looking at you.")},
     },
 ]
 
@@ -2019,7 +2013,7 @@ answering it — and put nothing in the "intents" list; it must be empty.
 
 What the engine decided is what happened. Do not contradict it, do not add a roll, do not
 state a number, and do not invent an outcome it did not give you. If it decided nothing
-mechanical, this is a quiet beat: describe the place and the people and hand the turn back.
+mechanical, this is a quiet beat: describe the place and the people, and stop.
 
 Write bodies, not summaries. Say what moves, where it goes and what it does: the hand, the
 blade, the step, the fall. When a blow lands, show the wound in plain physical words —
@@ -2574,8 +2568,8 @@ Write to the player as "you". Name only the people and places listed below; if y
 someone new, describe them without a name. Everyone in this scene is an adult. Never \
 anyone who is a child, in any way.
 
-This passage may run long: up to about {INTIMATE_LENGTH:,} characters. Then hand it \
-back: end by asking what they DO, and offer two or three things they might do next, each \
+This passage may run long: up to about {INTIMATE_LENGTH:,} characters. End on the \
+moment, never on a question to the player, and offer two or three things they might do next, each \
 written as the PLAYER'S OWN LINE in the first person, the way they would type it.
 
 Reply with a JSON object:
@@ -2602,7 +2596,7 @@ def intimate_note(shown: bool) -> str:
             f"a figure of speech for it, carrying on from the player's line — you may "
             f"write what their character does and says. Carry on what happened before, "
             f"not the way it was worded. Up to about {INTIMATE_LENGTH:,} characters, "
-            f"then ask what they do.")
+            f"then stop on the moment; do not ask the player what they do.")
 
 
 CONSEQUENCE_BRIEFING = """You are the Game Master, narrating what just happened.
@@ -3256,8 +3250,11 @@ def npc_turn_messages(briefing_scene: str, history: list[dict], ref: str,
 
     held = str(getattr(actor, "equipped", "") or "").strip()
     gloss = _weapons.described(held) if held else ""
+    # A bite is the body, not a thing in hand (owner note 3 of 2026-11-27).
+    natural = getattr(actor, "natural_weapon", None)
     holding = (f"In hand: the {held}" + (f" ({gloss})" if gloss else "") + ".\n"
-               if held and held.lower() not in ("unarmed", "none") else "")
+               if held and held.lower() not in ("unarmed", "none")
+               and not (callable(natural) and natural(held)) else "")
     briefing = NPC_TURN_BRIEFING + (("\n\n" + COMPANION_TURN_BRIEFING) if companion else "")
     messages = [{"role": "system", "content": briefing + "\n\n" + briefing_scene}]
     if companion:
@@ -3617,12 +3614,12 @@ NARRATION_REPAIR_EXAMPLE = {
     "user": (
         "You have copied wording from the examples: 'the lamp is at the far end'. "
         "Rewrite it completely.\n\n"
-        "The passage:\nThe lamp is at the far end of its arc. What do you do?\n\n"
+        "The passage:\nThe lamp is at the far end of its arc.\n\n"
         "The player said: I wait for my moment."
     ),
     "assistant": json.dumps({
         "narration": "The light has swung as far from you as it is going to get, and it "
-                     "will not stay there. What do you do?"
+                     "will not stay there."
     }),
 }
 

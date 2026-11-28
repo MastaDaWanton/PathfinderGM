@@ -32,7 +32,7 @@ from tests._board import face_to_face
 LABEL = "full attack: weapon on the woman with the braid"
 # The report's beat, paraphrased: an invented grip, no dagger, no miss.
 GRIP = ("Her fingers tighten around your throat as the shards settle between you. She "
-        "snarls, close enough that you can smell her sweat. What do you do?")
+        "snarls, close enough that you can smell her sweat.")
 
 
 class _World:
@@ -128,7 +128,7 @@ def test_a_missing_blow_is_written_onto_the_beat_first(fight):
 def test_a_blow_already_on_the_page_costs_one_read_and_nothing_else(fight):
     gm, state = fight
     state.reads = [{"d1": {"sentence": "1", "how": "shown"}}]
-    shown = "Your thrust goes wide of her hip. She snarls and steps in. What do you do?"
+    shown = "Your thrust goes wide of her hip. She snarls and steps in."
     text, repairs, _ = _groom(gm, state, shown)
     assert text == shown and not state.blow_calls
     assert not any("blow left off" in r for r in repairs)

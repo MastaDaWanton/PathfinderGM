@@ -5987,8 +5987,7 @@ def _finish(c, agent, resolution, narration, player_input, plan, hand_over=True,
                     turn=len(c.transcript))
             else:
                 repairs.append(f"{reason}: replaced with a holding line")
-                line = ("The moment holds — nothing new shows itself just yet. "
-                        "What do you do?")
+                line = "The moment holds — nothing new shows itself just yet."
             ours.extend(narration_mod._sentences(line))
             return line
 

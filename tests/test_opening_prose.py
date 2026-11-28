@@ -235,7 +235,7 @@ def test_the_game_nobody_asked_for_does_not_wait_on_the_model(monkeypatch):
     monkeypatch.setattr(client, "chat", never)
     c = _campaign()
     text, could = cm.opening_text(c, written=False)
-    assert text.endswith("What do you do?")
+    assert not text.endswith("?"), "beats end on the scene (owner, 2026-11-28)"
     assert len(could) == 3
 
 

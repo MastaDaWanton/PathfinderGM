@@ -64,7 +64,9 @@ class TestOnceIsRead_OffWhoHasBeenDescribed:
             b.appearance, faces.people_seen_before(b, s.people.values())))
         # Lower-cased after the colon: the age line is ours, and its capital was read as
         # an invented name ("Somewhere", three faults in one live run, 2026-09-25).
-        assert said == ("Ashla is of the Orc people: old enough to have stopped counting; a fringe "
+        # And with no people named at all (playtest 2026-11-27, class K: 7 of her 31
+        # beats carried "<name> is of the Orc people:").
+        assert said == ("Ashla is old enough to have stopped counting, with a fringe "
                         "cut straight across, badly.")
         assert "Powerfully built" not in said
 

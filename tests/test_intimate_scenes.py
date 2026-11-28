@@ -216,7 +216,7 @@ def test_the_intimate_briefing_replaces_the_turn_briefing_not_joins_it():
     flat = " ".join(prompts.INTIMATE_BRIEFING.split())
     for law in ("never write a number", "Name only the people and places",
                 "you may write what the player's character does and says",
-                "asking what they DO",
+                "never on a question to the player",
                 "Never anyone who is a child", '"intents": []'):
         assert law in flat
     shown = json.dumps(msgs)

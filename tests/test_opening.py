@@ -217,7 +217,7 @@ def test_the_opening_says_who_where_and_what_is_going_on():
     assert body[1].startswith("You are Averil Stane")            # who, and why
     assert "You came" in body[1]
     assert "has stopped to watch." in body[2]                    # what is going on
-    assert body[3].startswith("You could ") and body[3].endswith("What do you do?")
+    assert body[3].startswith("You could ") and body[3].endswith("."), "beats end on the scene (owner, 2026-11-28)"
     assert "The reeve" not in text, "the strain is the GM's note, not the first screen"
 
 
@@ -259,7 +259,7 @@ def test_the_role_is_what_you_carry_not_a_label():
     the class appears nowhere on the first screen."""
     world, town = a_world()
     text = opening.compose(_game(world, town), "a stranger here")
-    assert text.rstrip().endswith("What do you do?")
+    assert not text.rstrip().endswith("?"), "beats end on the scene (owner, 2026-11-28)"
     import re
 
     assert not re.search(r"ranger", text, re.I), text     # "stranger" is not a class

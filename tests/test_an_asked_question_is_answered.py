@@ -102,8 +102,7 @@ def test_the_owners_beat_gets_gorms_answer_before_the_hand_back(bar):
     out, repairs, attempts = _groom(gm)
     assert len(calls) == 1
     assert "back stair" in out
-    assert out.rstrip().endswith("What do you do?")
-    assert out.index("back stair") < out.index("What do you do?")
+    assert not out.rstrip().endswith("?"), "beats end on the scene (owner, 2026-11-28)"
     assert "asked and not answered: Gorm answers" in repairs
     assert any(r.get("who") == gorm.ref for r in gm.last_said), gm.last_said
     assert [a.kind for a in attempts if a.kind == "answer"] == ["answer"]
@@ -114,7 +113,7 @@ def test_an_answer_that_is_not_speech_is_refused_and_the_beat_ships(bar):
     gm, _gorm, calls, reply = bar
     reply["answer"] = "He considers it for a long moment."
     out, repairs, _ = _groom(gm)
-    assert out == BEAT
+    assert out == BEAT.replace(" What do you do?", "")  # the scene ends it (2026-11-28)
     assert any("did not hold" in r and "Continue carries it" in r for r in repairs)
 
 
@@ -122,7 +121,7 @@ def test_an_answer_that_hands_the_turn_back_itself_is_refused(bar):
     gm, _gorm, _calls, reply = bar
     reply["answer"] = '"Maybe," Gorm says. What do you do?'
     out, _repairs, _ = _groom(gm)
-    assert out == BEAT
+    assert out == BEAT.replace(" What do you do?", "")  # the scene ends it (2026-11-28)
 
 
 # --- when nothing is owed ---------------------------------------------------------------

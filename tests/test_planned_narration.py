@@ -428,7 +428,7 @@ def test_the_length_floor_never_fires_on_a_planned_beat(rules_dir, monkeypatch):
     assert polished == [], "no whole-beat rewrite on a planned beat"
     assert not any("too-short" in r for r in repairs)
     assert {a.kind for a in attempts} >= {"plan-slot"}
-    assert text.rstrip().endswith("?"), "the hand-back question is kept"
+    assert not text.rstrip().endswith("?"), "beats end on the scene (owner, 2026-11-28)"
     # The control: the same short beat from the free narrator meets the floor.
     houserules.set_active({"narration": "free"})
     gm2 = _agent(engine)

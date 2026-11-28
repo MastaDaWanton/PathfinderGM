@@ -105,7 +105,8 @@ def test_a_closing_question_that_offers_nobody_here_is_cut(monkeypatch):
     and the beat still closed "Do you turn to face the second man or move for the exit?" —
     the reader's newcomer "second man", here. No model call: the reader's closed answer and
     the question being the last sentence are the whole test. The groom then puts the plain
-    hand-back in its place (`ensure_hand_back`)."""
+    hand-back in its place (`ensure_hand_back`); since 2026-11-28 nothing goes in its
+    place (`end_on_the_scene`): beats end on the scene."""
     text = "The blade finds the gap in his jerkin. " + ASK_SECOND
     reading = _reading(text, ("the second man", ASK_SECOND, beat_reader.HERE))
     monkeypatch.setattr(bv, "ENABLED", True)
@@ -118,7 +119,7 @@ def test_a_closing_question_that_offers_nobody_here_is_cut(monkeypatch):
     assert notes == [f"a question about nobody here: cut {ASK_SECOND[:70]!r}"]
     from gm import narration
 
-    assert narration.ensure_hand_back(out)[0].endswith("?")
+    assert narration.end_on_the_scene(out) == (out, "")
     # Not in a fight, or a question about somebody the engine holds: left.
     assert phantom_fighter.hand_back_naming_nobody(_ctx(text, reading, fighting=False)) == ""
     held = mentions.Mention(id="m1", sentence=ASK_SECOND, phrase="the second man",

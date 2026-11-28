@@ -2029,7 +2029,8 @@ def build_plan(engine, player_input: str, outcomes, *, pull=None,
                           + "\n".join(f"- {k}" for k in knows) if knows else "")
             slots.append({
                 "key": "reply", "want": REPLY_WANT, "speaker": speaker["ref"],
-                "speaker_name": speaker["name"], **({"not_manner": used} if used else {}),
+                "speaker_name": speaker["name"], "tag": reply_tag(engine),
+                **({"not_manner": used} if used else {}),
                 **({"knows": knows, "knows_said": knows_said} if knows else {}),
                 "say": f'{speaker["name"]} answers the player, in their own voice, as '
                        "themselves (\"I\", never their own name or title), only from what "
@@ -2134,7 +2135,7 @@ def _first_meeting(engine, outcomes, people: list[dict], matter, me: str) -> dic
                  else "")
         return {
             "key": "reply", "want": REPLY_WANT, "speaker": p["ref"],
-            "speaker_name": p["name"], "meets": p["ref"],
+            "speaker_name": p["name"], "meets": p["ref"], "tag": reply_tag(engine),
             **({"no_job": p["name"]} if not _holds_a_job(engine, p["ref"]) else {}),
             "say": f"{p['name']} has never met the player and sees them now, a stranger"
                    f"{where}. In their own voice (\"I\", never their own name or title), "
@@ -2442,6 +2443,21 @@ def slot_schema(max_chars: int, *, suggest: bool = False, reply: bool = False,
     return {"type": "object", "properties": props, "required": required}
 
 
+# Where the speaker is written into a composed reply, walked so no shape comes twice
+# running (`narration.least_recently_used`). Playtest 2026-11-27: every reply was
+# "'…,' X says <manner>." — 11 of her 31 beats and 23 of the owner's 55 ended on it,
+# "gruffly" four times. Elmore Leonard's rule 4 is never an adverb on "said", so the
+# manner rides on one shape in three, and the tag moves in front of the words on another.
+TAG_AFTER, TAG_BEFORE, TAG_MANNER = range(3)
+REPLY_TAG_KEY = "planned.reply_tag"
+
+
+def reply_tag(engine) -> int:
+    """The tag shape for this beat's reply (`TAG_*`), the one that has waited longest."""
+    return narration_mod.least_recently_used(getattr(engine.scene, "said", None),
+                                             REPLY_TAG_KEY, 3)
+
+
 def compose_reply(slot: dict, words: str, manner: str) -> str:
     """The answer as a line of the page, its speaker written in by code (rough edge 2).
 
@@ -2459,14 +2475,21 @@ def compose_reply(slot: dict, words: str, manner: str) -> str:
         words = words[1:-1].strip()
     if not words:
         return ""
+    tag = slot.get("tag", TAG_MANNER)
+    who = narration_mod.definite(str(slot.get("speaker_name") or ""))
+    if tag == TAG_BEFORE:
+        if words[-1] in ",;:":
+            words = words[:-1]
+        if words[-1:] not in (".", "!", "?", "…"):
+            words += "."
+        return f"{who[:1].upper() + who[1:]} says, <say who={slot.get('speaker')} to=you>'{words}'</say>"
     if words[-1] == ".":
         words = words[:-1] + ","
     elif words[-1] not in ",!?…":
         words += ","
     manner = str(manner or "").strip().lower()
-    manner = manner if manner in MANNERS and manner not in (
+    manner = manner if tag == TAG_MANNER and manner in MANNERS and manner not in (
         slot.get("not_manner") or ()) else ""
-    who = narration_mod.definite(str(slot.get("speaker_name") or ""))
     return (f"<say who={slot.get('speaker')} to=you>'{words}'</say> {who} says"
             + (f" {manner}" if manner else "") + ".")
 
@@ -2476,6 +2499,8 @@ def compose_reply(slot: dict, words: str, manner: str) -> str:
 # through): "'…,' the smuggler says." Without this the cut never matched a lifted reply of
 # two sentences and the read-backs' cut left them standing (found 2026-11-17, #58's test).
 _COMPOSED = re.compile(r"^(<say [^>]*>)?'(.*)'((?:</say>)?\s+\S.*)$", re.S)
+# The same with the speaker in front (`TAG_BEFORE`): "Pipsen says, '…'".
+_COMPOSED_BEFORE = re.compile(r"^(\S[^<]*? says, (?:<say [^>]*>)?)'(.*)'((?:</say>)?)$", re.S)
 
 
 def cut_slot_sentence(text: str, said: str) -> str:
@@ -2490,10 +2515,14 @@ def cut_slot_sentence(text: str, said: str) -> str:
     lost the closing quote and the speaker. Code reading the composed line it wrote itself,
     never the model's English."""
     norm =" ".join(str(said or "").split())
-    whole = [" ".join(x.split()) for x in narration_mod._sentences(text)]
+    # A tag-before reply ends on its closing tag, which the splitter keeps as a "sentence".
+    whole = [" ".join(x.split()) for x in narration_mod._sentences(text)
+             if x.strip() != "</say>"]
     if norm not in whole:
         return text
     m = _COMPOSED.match(str(text or "").strip())
+    before = _COMPOSED_BEFORE.match(str(text or "").strip()) if m is None else None
+    m = m or before
     if m is None:
         cut = narration_mod._cut_sentences(text, [said]).strip()
         # What is left must be whole sentences: a piece that opens on a lowercase letter is
@@ -2513,6 +2542,8 @@ def cut_slot_sentence(text: str, said: str) -> str:
     if not kept:
         return ""
     words = " ".join(kept).strip()
+    if before is not None:
+        return f"{head}'{words}'{tail}"
     if words[-1] == ".":
         words = words[:-1] + ","
     elif words[-1] not in ",!?…":

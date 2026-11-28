@@ -20792,14 +20792,26 @@ class Engine:
             # and older than it") arrived as "You are at the cistern now" and nothing
             # else. A dungeon room says its own (`dungeons.arrived`), and a dark place
             # shows nothing.
-            # An entrance is skipped: it has its own inner-side sentence below, and its text
-            # ("the way in and the way out, watched by...") is what told walks to the gate
-            # as passing through it.
-            if new_here and going_to.about and dungeons_mod.room(self.scene, going_to.id) is None \
-                    and " ".join(going_to.name.split()).lower() not in places_mod.ENTRANCES \
+            # An entrance says its own on every arrival INTO the town. Owner note 6 of
+            # 2026-11-27: it was skipped outright, so "I go to the bridge" coming back
+            # into Branford said nothing of the bridge, and the page invented a drop
+            # where the world has water — and the settlement's own facts that name it
+            # (its tolls) come too. Walking to it from inside stays skipped: its line
+            # ("whoever is watching it", "the way in and out") is what told a walk to
+            # the gate as passing through it (2026-11-05 rerun, 5 beats), and the
+            # inner-side sentence below is that arrival's own.
+            entrance = " ".join(going_to.name.split()).lower() in places_mod.ENTRANCES
+            if ((new_here and not entrance) or (entrance and direction == "in")) \
+                    and going_to.about \
+                    and dungeons_mod.room(self.scene, going_to.id) is None \
                     and not (pc is not None and self.scene.sees_nothing(pc)):
                 about = str(going_to.about).strip().rstrip(".")
                 bits.append(f"{going_to.name[:1].upper()}{going_to.name[1:]}: {about}.")
+                known = places_mod.facts_naming(found_loc, going_to) \
+                    if entrance and found_loc is not None else []
+                if known:
+                    bits.append(f"Of {going_to.name} and {found_loc.name}: "
+                                f"{'; '.join(known)}.")
             # The crowd arrival laid (`_crowd_settle`), said on every arrival, not only the
             # first: it is the hour's, not the place's.
             from . import crowds as crowds_mod

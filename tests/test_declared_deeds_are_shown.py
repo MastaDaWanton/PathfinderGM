@@ -59,7 +59,7 @@ READING = {"question": False, "actions": [{"act": "talk", "target": "her"},
 # The shape of the owner's beat (shortened): it opens with the party already gone.
 BEAT = ("The door to the tavern swings shut behind you, cutting off the street's noise. "
         "You move past the scarred tables of the regulars, and at the bar Gorm is "
-        "polishing a tankard. What do you do?")
+        "polishing a tankard.")
 TRAVELLED = [SimpleNamespace(op="travel", status="resolved",
                              tell="You leave Quin mid-sentence. You are at the Velvet Veil "
                                   "now."),
@@ -148,7 +148,7 @@ def test_the_deeds_are_written_before_the_departure(room):
     assert len(calls) == 1
     assert out.startswith(PASSAGE)
     assert out.index("smack") < out.index("swings shut behind you")
-    assert out.rstrip().endswith("What do you do?")
+    assert out.rstrip().endswith(".")
     assert any(r.startswith("declared and not shown: wrote thank her; smack her butt "
                             "before the departure") for r in repairs), repairs
     assert [a.kind for a in attempts if a.kind == "deeds"] == ["deeds"]
@@ -161,7 +161,7 @@ def test_the_deeds_are_written_before_the_departure(room):
 def test_a_departure_in_the_middle_of_the_beat_gets_the_deeds_in_front_of_it(room):
     gm, _calls, _ = room
     beat = ("Quin is still laughing on the bench, hair loose over one shoulder. You step "
-            "out into the corridor and down to the common room. What do you do?")
+            "out into the corridor and down to the common room.")
     out, _repairs, _ = _groom(gm, text=beat)
     assert out.index("still laughing") < out.index(PASSAGE) < out.index("You step out")
 
@@ -263,7 +263,7 @@ INN_RAW = json.dumps({"question": False, "actions": [
 INN_READING = {"question": False, "actions": [{"act": "seek"}, {"act": "other"}],
                "claims": [], "raw": INN_RAW}
 INN_BEAT = ("You pass through the gate and the busy market and reach the Driftwood Reach "
-            "after half an hour. The innkeeper looks up from the counter. What do you do?")
+            "after half an hour. The innkeeper looks up from the counter.")
 INN_TRAVELLED = [SimpleNamespace(op="travel", status="resolved",
                                  tell="You are at the Driftwood Reach now.")]
 
@@ -288,7 +288,7 @@ def test_a_deed_done_at_the_destination_lands_after_the_arrival(room):
                                 facts=["You are at the Driftwood Reach now."],
                                 hand_back=True, claims=False, outcomes=list(INN_TRAVELLED))
     assert out.index("reach the Driftwood Reach") < out.index("ask the innkeeper for a room")
-    assert out.rstrip().endswith("What do you do?")
+    assert out.rstrip().endswith(".")
     # Written for where it happens: the place they reached, not the one they left.
     assert "Driftwood Reach" in calls[-1][1]["content"]
     assert "desert behind you" not in calls[-1][1]["content"]

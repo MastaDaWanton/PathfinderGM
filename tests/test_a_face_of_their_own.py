@@ -37,7 +37,10 @@ class TestTheMeasuredScene:
     def test_and_the_backstop_still_reads_it_as_a_sentence(self):
         line = names.appearance_for(WORLD, VORMOOR, ORC["people_id"], ref="c3")
         said = narration.a_face_for("Ashla Ironvale", line)
-        assert said.startswith("Ashla Ironvale is of the Orc people: Powerfully built")
+        # Her own details as a sentence about her, the people named once beside the
+        # world's line (playtest 2026-11-27, class K: the rote "is of the Orc people:").
+        assert said.startswith("Ashla Ironvale is ")
+        assert "They have the look of the Orc people: Powerfully built" in said
         assert said.count(":") == 1
 
 
