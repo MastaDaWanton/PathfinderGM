@@ -3461,9 +3461,17 @@ def _step_out(scene, world, words: str, square, *, nearness: bool, turn: int,
         rec = population.note(scene, "somebody in the crowd" if nearness else words,
                               turn=turn, body=body, fresh=True)
         if nearness:
-            rec["phrase"] = f"the {rec['life'].get('work_name') or 'passer-by'}"
+            rec["phrase"] = f"the {rec['life'].get('work_name') or 'local'}"
     rec["shown"] = turn
     actor = judgement.embody(scene, rec["phrase"], world=world, rec=rec, at=square)
+    # Their own face, of the town's people, unlike anyone already here (pt-faces'
+    # `person_face`): a crowd member promoted showed race "human" and the town's
+    # generic face until this (owner card 2026-11-28: real, with an appearance).
+    if world is not None:
+        face = names_mod.person_face(world, scene.location_id, actor, scene=scene,
+                                     own=(rec.get("life") or {}).get("face") or None)
+        if face:
+            actor.appearance = face
     if not any(e.get("ref") == actor.ref for e in scene.cast):
         scene.cast.append({"who": rec["phrase"], "turn": int(turn), "ref": actor.ref})
     return actor
