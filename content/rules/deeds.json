@@ -62,6 +62,11 @@
       "said": "Cast {what}, an evil spell",
       "source": "'Casting an evil spell is an evil act, but... once isn't enough to change her alignment' (Horror Adventures, PA §11). The owner's answer 2: -1, once a game day."
     },
+    "deed.renown.arena-bout": {
+      "value": 0, "gate": "subject-day",
+      "said": "Beat {subject} in a bout before the arena's crowd",
+      "source": "Owner card 8, 2026-11-28: arenas run bigger bouts with renown (Mount & Blade's tournaments give renown, its arena practice none). Renown is not right or wrong, so 0; the world's renown system will read it (herbalism ruling 2026-10-02)."
+    },
     "deed.mercy.saved": {
       "value": 2, "gate": "subject-day",
       "said": "Kept {subject} from dying",

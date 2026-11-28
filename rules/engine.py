@@ -25122,22 +25122,38 @@ class Engine:
         if self.scene.in_encounter:
             return self._refuse(intent, "There is a fight on already.")
         # "I'll fight the winner" at a street brawl (playtest 2026-11-27, class H): the
-        # winner's bout, no house and no purse, before any arena is asked about.
-        if self._brawl_here() is not None or self._brawl_winner_here() is not None:
+        # winner's bout, no house and no purse, before any arena is asked about. Unless a
+        # house was the one asked (`target`, set by the act table): pt-promises measured
+        # "find me a worthy opponent" said to the arena's master start a fistfight with the
+        # brawl's winner instead.
+        asked = self.scene.actors.get(str(intent.target or ""))
+        brawl = self._brawl_here() or ()
+        winner = self._brawl_winner_here()
+        if (brawl or winner is not None) and (
+                asked is None or asked is winner or any(asked is b for b in brawl)):
             return self._bout_with_the_winner(intent, partial, pc)
         founded = getattr(self.scene, "founded", ()) or ()
-        if keepers.kind_of(at, founded) != arena.KIND:
-            return self._refuse(
-                intent, "Nobody stages bouts here. An arena's master of the games does.")
-        master = keepers.keeper_in(self.scene, at)
-        if master is None or master.ref not in self.scene.actors \
-                or not self.scene.conscious(master.ref):
-            return self._refuse(intent, "There is nobody here to stage a bout: the master "
-                                        "of the games is not about.")
-        if not keepers.open_now(at, int(self.scene.clock_minutes), founded):
-            return self._refuse(intent, keepers.shut_line(
-                at, int(self.scene.clock_minutes), founded, master.name)
-                or f"{master.name} stages no bouts at this hour.")
+        big = keepers.kind_of(at, founded) == arena.KIND
+        if big:
+            master = keepers.keeper_in(self.scene, at)
+            if master is None or master.ref not in self.scene.actors \
+                    or not self.scene.conscious(master.ref):
+                return self._refuse(intent, "There is nobody here to stage a bout: the "
+                                            "master of the games is not about.")
+            if not keepers.open_now(at, int(self.scene.clock_minutes), founded):
+                return self._refuse(intent, keepers.shut_line(
+                    at, int(self.scene.clock_minutes), founded, master.name)
+                    or f"{master.name} stages no bouts at this hour.")
+        else:
+            # A pit (owner card 8, 2026-11-28): a bookmaker here, or the keeper of the
+            # tavern or inn, runs a smaller bout (rules/arena.py "The pit"). Playtest
+            # 2026-11-27: "line up another fight" to the bookmaker had nothing behind it.
+            master = arena.pit_house(self.scene, self.world)
+            if master is None:
+                return self._refuse(
+                    intent, "Nobody stages bouts here. An arena's master of the games "
+                            "does, and so does a bookmaker, or the keeper of a tavern or "
+                            "an inn.")
         hostile = self._will_not_deal(master)
         if hostile:
             return self._refuse(intent, hostile)
@@ -25145,7 +25161,12 @@ class Engine:
             return self._refuse(
                 intent, f"{master.name} has staged today's bout already. The next is "
                         f"tomorrow.")
-        picked = arena.opponent(self.scene)
+        # A pit's fight is the Easy one; at the codex's bottom rung (a lone first-level PC
+        # counts APL -2, so Easy is CR 1/4) nobody that small fights, and the pit puts up
+        # its smallest at the party's average instead.
+        picked = (arena.opponent(self.scene) if big else
+                  arena.opponent(self.scene, arena.PIT_WORDS, easier=arena.PIT_EASIER)
+                  or arena.opponent(self.scene, arena.PIT_WORDS))
         if picked is None:
             return self._refuse(intent, f"{master.name} has nobody fit to put up against "
                                         f"{pc.name} today.")
@@ -25165,7 +25186,7 @@ class Engine:
                   f"knockout to the first who cannot go on: every blow is pulled, and the "
                   f"winner takes a purse of {purse_said}."),
             effects=[{"kind": "bout", "against": foe.ref, "house": master.ref,
-                      "purse_cp": purse, "cr": cr}])
+                      "purse_cp": purse, "cr": cr, "arena": big}])
 
     def _stage_bout(self, intent: Intent, partial: dict, pc, foe, *, source: str,
                     purse: int = 0, house=None, said: str = "",
@@ -25176,16 +25197,7 @@ class Engine:
         arena's house (`_op_bout`), the winner of a street brawl (`_bout_with_the_winner`),
         and a bookmaker's pit bout when lane 4 builds it (pass the house and the purse;
         `_settle_bout` pays it). `source` must start "bout:" (`_STAGED_FIGHTS`)."""
-        from .activeeffect import ActiveEffect
-
-        at = str(self.scene.at or "")
-        for who, other in ((pc, foe), (foe, pc)):
-            who.apply_effect(ActiveEffect(
-                name="in a bout", kind="bond", key=f"{source}:{who.ref}", source=source,
-                origin=source, duration="until-dismissed", tags=(states.IN_A_BOUT,),
-                payload={"purse_cp": int(purse or 0),
-                         "house": house.ref if house is not None else "",
-                         "against": other.ref, "at": at}))
+        self._bout_bond(pc, foe, source=source, purse=purse, house=house)
         fight = self._run_within(self.validate([{
             "op": "begin_encounter", "because": "a bout is staged",
             "params": {"sides": {"party": [pc.ref], "them": [foe.ref]}}}],
@@ -25196,6 +25208,24 @@ class Engine:
                     + [e for o in fight for e in (o.effects or [])],
             tell=(f"{said} " + " ".join(o.tell for o in fight if o.tell)).strip(),
             because=intent.because)
+
+    def _bout_bond(self, pc, foe, *, source: str, purse: int = 0, house=None,
+                   job: str = "") -> None:
+        """`bond.in-a-bout` on both fighters: every blow between them pulled to nonlethal
+        (`_op_attack`), settled by `_settle_bout` when the fight ends. `job` is the card a
+        bout opening's purse is held on (`jobs.open_bout`): the bout's result is written
+        there the moment it ends, and `jobs.settle` pays from that, never from who is
+        down later (Skyrim's brawls paid nothing when the win went unregistered)."""
+        from .activeeffect import ActiveEffect
+
+        at = str(self.scene.at or "")
+        for who, other in ((pc, foe), (foe, pc)):
+            who.apply_effect(ActiveEffect(
+                name="in a bout", kind="bond", key=f"{source}:{who.ref}", source=source,
+                origin=source, duration="until-dismissed", tags=(states.IN_A_BOUT,),
+                payload={"purse_cp": int(purse or 0),
+                         "house": house.ref if house is not None else "",
+                         "against": other.ref, "at": at, "job": job}))
 
     # --- a street brawl (the `squabble` met on the way) ---------------------------------
     # Playtest 2026-11-27, her turns 22-28 (class H): the squabble was a tell and two
@@ -25407,10 +25437,21 @@ class Engine:
             said=(f"{_sentence(winner.name)} takes {pc.name} up on it: a fight with fists, "
                   f"to the first who cannot go on, and every blow pulled."))
 
+    def _arena_at(self, place_id: str) -> bool:
+        from . import arena, keepers
+
+        return bool(place_id) and keepers.kind_of(
+            place_id, getattr(self.scene, "founded", ()) or ()) == arena.KIND
+
     def _settle_bout(self) -> str:
         """The purse to a bout's winner still standing, and the bout's state off both
         fighters (the second law: nothing outlives the bout). "" when no bout was on."""
-        fighters = [a for a in self.scene.actors.values() if a.has_state(states.IN_A_BOUT)]
+        from . import morale
+
+        # Everybody holding it, here or gone: a fighter who ran from the bout took the bond
+        # off the board with them (live 2026-11-28: the challenger fled, and kept
+        # `bond.in-a-bout` at home for ever).
+        fighters = [a for a in self.scene.people.values() if a.has_state(states.IN_A_BOUT)]
         if not fighters:
             return ""
         pc = self.scene.pc()
@@ -25418,10 +25459,21 @@ class Engine:
                      if states.IN_A_BOUT in (e.tags or ())), None)
         line = ""
         if bond is not None:
-            foe = self.scene.actors.get(str(bond.payload.get("against") or ""))
+            against = str(bond.payload.get("against") or "")
+            foe = self.scene.actors.get(against)
             house = self.scene.actors.get(str(bond.payload.get("house") or ""))
             purse = int(bond.payload.get("purse_cp") or 0)
-            if foe is not None and foe.is_down and not pc.is_down and purse:
+            # A fighter who runs from the ring or yields has lost a knockout bout: it ends
+            # "as long as both sides remain standing" no longer (Ultimate Combat). Live
+            # 2026-11-28: the challenger broke and ran at the first punch, and the bout
+            # was scored nobody down, no purse.
+            gone = self.scene.people.get(against)
+            conceded = not pc.is_down and (
+                (foe is None and gone is not None) or morale.yielded(foe))
+            if conceded and gone is not None:
+                line = f" {_sentence(gone.name)} gives up the bout, and {pc.name} wins it."
+                foe = foe or gone
+            if foe is not None and (foe.is_down or conceded) and not pc.is_down and purse:
                 pc.purse = goods.credit(pc.purse, purse)
                 line = (f" {_sentence(house.name) if house is not None else 'The house'} pays "
                         f"{pc.name} the bout's purse: "
@@ -25433,6 +25485,24 @@ class Engine:
                 line = f" {pc.name} lost the bout to {foe.name}."
             elif foe is not None and foe.is_down:
                 line = f" {pc.name} won the bout against {foe.name}."
+            won = foe is not None and (foe.is_down or conceded) and not pc.is_down
+            job = str(bond.payload.get("job") or "")
+            if job:
+                # The bout opening's purse is a job (`jobs.open_bout`): its result is
+                # written now, while the bout is still on both, and the job-completion
+                # path settles it in this same beat (`jobs.settle` is the backstop).
+                from . import jobs as jobs_mod
+
+                line += jobs_mod.bout_ended(self, job, "won" if won else
+                                            "lost" if pc.is_down else "unfinished")
+            if won and self._arena_at(str(bond.payload.get("at") or "")):
+                # The arena's bigger bout carries renown (owner card 8): a seen deed, the
+                # door the ledger keeps for it (rules/deeds.py); nothing reads it yet.
+                from . import deeds as deeds_mod
+
+                deeds_mod.record(pc, "deed.renown.arena-bout", scene=self.scene,
+                                 subject=foe.ref, subject_name=foe.name)
+                line += f" The arena's crowd will know {pc.name}'s name."
             if line and foe is not None:
                 # Said straight onto the page (play/views.py), past `_articled`: measured
                 # live, "Purple Stapler won the bout against commoner".

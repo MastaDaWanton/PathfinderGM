@@ -74,7 +74,7 @@ import random
 import re
 
 # The work a job can be, a closed list (docs/known-matters.md §4.1).
-WORK = ("labour", "carry", "count", "guard", "escort")
+WORK = ("labour", "carry", "count", "guard", "escort", "bout")
 # What the hiring table asks — "Can you carry, count or fight?" — as the reader answers it
 # (`gm/interpret.WORK_SAID`), and the work each is. "fight" is an escort when one is going
 # out, else a week's guard work (the owner's answer 1).
@@ -211,6 +211,15 @@ def outcome_line(engine, card) -> str:
     who = getattr(pc, "name", "") or "The player"
     paid = int(j.get("paid_cp", 0) or 0)
     coins = coin_words(engine, paid)
+    if j.get("work") == "bout":
+        employer = _name(scene, j.get("employer", ""), "the house")
+        foe = _name(scene, j.get("against", ""), "the other fighter")
+        if state == "paid":
+            return (f"{who} won the bout against {foe} and {employer} paid {who} the purse, "
+                    f"{coins}. Nothing more is owed for it.")
+        if j.get("result") == "lost":
+            return f"{who} lost the bout to {foe}, and the purse went to {foe}."
+        return f"{who}'s bout against {foe} ended with nobody down, and no purse was paid."
     if j.get("work") == "escort":
         to = (j.get("route") or {}).get("to_name", "the far town")
         master = _name(scene, (j.get("counterpart") or {}).get("master", ""),
@@ -290,6 +299,8 @@ def pay_of(card) -> dict:
 
 def total_cp(card) -> int:
     p = pay_of(card)
+    if "purse_cp" in p:
+        return int(p.get("purse_cp") or 0)
     return int(p.get("per_day_cp", 0) or 0) * int(p.get("days", 0) or 0)
 
 
@@ -464,6 +475,108 @@ def open_week(engine, spec: dict, employer: str, *, known: str = "heard",
     return cards_mod.open_card(scene, card)
 
 
+def open_bout(engine, spec: dict, employer: str, foe: str, *, origin: str = "opening"):
+    """A bout the start has the player already standing in (`the-bout-tonight`): a job
+    TAKEN from the first word, the purse held as its pay, and the bout's state on both
+    fighters (`Engine._bout_bond`), so every blow is pulled and the result is written on
+    this card the moment the fight ends (`bout_ended`), for `settle` to pay.
+
+    Playtest 2026-11-27 (owner-list note 1, class J): the opening said "the one standing
+    gets paid", she won, and `/gm` answered "no work taken or offered: the engine holds no
+    wage owed to you"; the purse had been prose in the document and nothing else. The
+    purse is a pit's (rules/arena.py "The pit"): Table 12-5's treasure for the
+    challenger's own CR, the engine's number."""
+    from . import arena, treasure
+    from . import cards as cards_mod
+
+    scene = engine.scene
+    who, against = scene.people.get(employer), scene.people.get(foe)
+    pc = scene.pc()
+    if who is None or against is None or pc is None:
+        return None
+    purse = arena.purse_cp(treasure._cr_of(against))
+    card = cards_mod.Card(
+        id=f"job-{len(jobs(scene)) + 1}-bout", title=f"The bout for {who.name}",
+        tags=(cards_mod.TAG_JOB, cards_mod.TAG_PLAY), people=[employer, foe],
+        place=str(scene.at or ""), origin=origin, always_on=True, kind="job",
+        objectives=[{"text": f"Put {against.name} down", "done": False},
+                    {"text": "Be paid the purse", "done": False}],
+        clock_max=2, giver=employer, known="taken")
+    card.job = {"work": "bout", "employer": employer, "against": foe,
+                "terms": "on_completion", "state": "met",
+                "pay": {"purse_cp": purse}}
+    card.reward = _reward_words(engine, card)
+    card.facts = [facts_line(engine, card)]
+    card = cards_mod.open_card(scene, card)
+    engine._bout_bond(pc, against, source=f"bout:{origin}", house=who, job=card.id)
+    # The start's bout is the day's bout at this place (one a day, `arena.mark_staged`).
+    arena.mark_staged(scene, str(scene.at or ""))
+    return card
+
+
+def bout_ended(engine, card_id: str, result: str) -> str:
+    """The bout's result on its job card, written by `Engine._settle_bout` while the bout
+    is still on both fighters ("won", "lost" or "unfinished": nobody went down), and the
+    job settled at once so the purse is paid in the beat the bout ends (live 2026-11-28:
+    settled only by the next batch's `settle`, a turn late). Returns the tell, " "-led."""
+    from . import cards as cards_mod
+
+    scene = engine.scene
+    card = cards_mod.find(scene, card_id)
+    if card is None or card.kind != "job" or (card.job or {}).get("result"):
+        return ""
+    card.job["result"] = result
+    cards_mod._store(scene, card)
+    told = " ".join(o.tell for o in _settle_bout_job(engine, cards_mod.find(scene, card_id))
+                    if o.tell)
+    return f" {told}" if told else ""
+
+
+def _settle_bout_job(engine, card) -> list:
+    """A bout job whose result is in (`bout_ended`): the purse paid by the employer's
+    house to a winner, or the job closed unpaid. The same `close` as the week's work."""
+    from . import cards as cards_mod
+    from . import goods
+    from .engine import Outcome
+
+    scene = engine.scene
+    pc = scene.pc()
+    j = card.job
+    result = j.get("result")
+    if not result or j.get("state") != "met":
+        return []
+    employer = _name(scene, j.get("employer", ""), "the house")
+    foe = _name(scene, j.get("against", ""), "the other fighter")
+    turn = int(getattr(engine, "turn", 0))
+    if result == "won":
+        cards_mod.objective_done(scene, card.id, 0, turn=turn)
+        paid = total_cp(card)
+        # The house pays from the night's takings, as the arena's does (rules/arena.py):
+        # not out of the bookmaker's own purse.
+        pc.purse = goods.credit(pc.purse, paid)
+        cards_mod.objective_done(scene, card.id, 1, turn=turn)
+        close(engine, card.id, "paid", paid_cp=paid)
+        tell = (f"{_cap(employer)} pays {pc.name} the bout's purse, as promised: "
+                f"{coin_words(engine, paid)} to the one left standing.")
+        fx = [{"kind": "job", "id": card.id, "state": "paid", "paid_cp": paid,
+               "origin": f"job:{card.id}"},
+              {"ref": pc.ref, "kind": "give", "item": "coin", "count": paid, "how": "paid",
+               "from": j.get("employer", ""), "to": pc.ref, "purse": dict(pc.purse)}]
+    else:
+        close(engine, card.id, "lapsed")
+        cards_mod.resolve(scene, card.id, how="dropped")
+        tell = (f"{pc.name} lost the bout to {foe}, and {employer} pays the purse to "
+                f"{foe}." if result == "lost" else
+                f"The bout ended with nobody down, and {employer} pays no purse for it.")
+        fx = [{"kind": "job", "id": card.id, "state": "lapsed", "origin": f"job:{card.id}"}]
+    # The start's errand was this purse: answered, it stops being pressed as unclaimed
+    # (playtest 2026-11-27: the matter slot said "The purse you seek ... is still
+    # unclaimed" after the win).
+    if card.origin.startswith("start:"):
+        cards_mod.resolve(scene, "opening", turn=turn)
+    return [Outcome(intent_id="", op="job", tell=tell, because="the bout", effects=fx)]
+
+
 def open_from_opening(engine, doc: dict, slots: dict, story_seed: int) -> list[str]:
     """The jobs a start document lists (`jobs`), opened as it is staged: the owner's answer
     3. Returns the card ids opened.
@@ -482,7 +595,11 @@ def open_from_opening(engine, doc: dict, slots: dict, story_seed: int) -> list[s
         employer = slots.get(str(spec.get("employer") or "$lead").lstrip("$"), "")
         if not employer:
             continue
-        if spec.get("work") == "escort":
+        if spec.get("work") == "bout":
+            card = open_bout(engine, spec, employer,
+                             slots.get(str(spec.get("against") or "").lstrip("$"), ""),
+                             origin=f"start:{doc['id']}")
+        elif spec.get("work") == "escort":
             card = open_escort(engine, spec, employer,
                                rng=openings.rng_for(story_seed, f"job:{i}"),
                                origin=f"start:{doc['id']}")
@@ -509,6 +626,9 @@ def _reward_words(engine, card) -> str:
     p = pay_of(card)
     if not p:
         return ""
+    if "purse_cp" in p:
+        return (f"a purse of {coin_words(engine, total_cp(card))}, paid to the one left "
+                f"standing")
     each = coin_words(engine, p["per_day_cp"])
     days = int(p["days"])
     return (f"{each} a day for {days} day{'s' if days != 1 else ''}, "
@@ -521,6 +641,12 @@ def facts_line(engine, card) -> str:
     scene = engine.scene
     j = card.job or {}
     now = int(scene.clock_minutes)
+    if j.get("work") == "bout":
+        return (f"{_cap(_name(scene, j.get('employer', ''), 'the house'))} holds the purse "
+                f"for {getattr(scene.pc(), 'name', 'the player')}'s bout against "
+                f"{_name(scene, j.get('against', ''), 'the challenger')}: "
+                f"{coin_words(engine, total_cp(card))}, paid to the one left standing when "
+                f"the other is down.")
     if j.get("work") == "escort":
         cp = j.get("counterpart") or {}
         crew = [_name(scene, r) for r in cp.get("people", ()) if r != cp.get("master")]
@@ -583,7 +709,8 @@ def escort_going_out(scene, employer: str):
 
 
 def week_of(scene, employer: str):
-    return next((c for c in held_by(scene, employer) if c.job.get("work") != "escort"
+    return next((c for c in held_by(scene, employer)
+                 if c.job.get("work") not in ("escort", "bout")
                  and c.job.get("state") == "open"), None)
 
 
@@ -970,6 +1097,9 @@ def settle(engine) -> list:
             card.facts = [fresh] + list(card.facts[1:])
             cards_mod._store(scene, card)
         j = card.job or {}
+        if j.get("work") == "bout":
+            out += _settle_bout_job(engine, card)
+            continue
         if j.get("work") != "escort":
             continue
         meets, route = j.get("meets") or {}, j.get("route") or {}

@@ -506,7 +506,10 @@ def test_no_model_can_author_a_deed():
 _ALLOWED = {
     "rules/deeds.py": None,                               # the module itself
     "rules/sheet.py": {"summary", ".deeds"},              # the field, the save, full_sheet
-    "rules/engine.py": {"watches", "before", "read"},     # the one reader site in _drive
+    "rules/engine.py": {"watches", "before", "read",      # the one reader site in _drive
+                        # and a write: an arena bout won is a seen deed of renown (owner
+                        # card 8, 2026-11-28, `_settle_bout`), written as harvest's are.
+                        "record"},
     "play/views.py": {"page", "summary"},                 # GET api/deeds
     "rules/harvest.py": {"record", "of_carcass", "never_harvested"},   # lane C's door
     # The owner's ruling of 2026-11-01: the watch finds the player guilty or not from what

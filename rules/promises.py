@@ -60,7 +60,7 @@ def terms_for(engine, actor, about: str) -> dict | None:
     if about != FIGHT or actor is None:
         return None
     scene = engine.scene
-    place = arena.bout_place(scene, actor)
+    place = arena.bout_place(scene, actor, getattr(engine, "world", None))
     if not place:
         return None
     minute = _bout_minute(scene, place)

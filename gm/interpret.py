@@ -2723,6 +2723,8 @@ _BOUT_DEMOS = [
     ("I want to fight in the pit today. Who's my opponent?", "asks to fight a bout"),
     ("tell the matchmaker I'll take on his champion", "asks to fight a bout"),
     ("put my name down for a match", "asks to fight a bout"),
+    ("get the bookie to find me somebody else to fight", "asks to fight a bout"),
+    ("bet a silver on the big one", "something else"),
     ("ask how much the last winner took home", "something else"),
     ("I watch the fighters train", "something else"),
     ("ask the matchmaker where the inn is", "something else"),
@@ -2807,10 +2809,11 @@ def browsed(frame: dict | None, ask=None, in_town: bool = False) -> list[str]:
 
 
 def confirm_bout(span: str, *, model: str | None = None) -> str:
-    """"bout" when the player's words at an arena ask to fight in one, else ""."""
-    system = ("In a role-playing game the character is at an arena where bouts are fought "
-              "for a purse. Answer from the words alone: does the character ask to fight a "
-              "bout themselves (be put in a match, take on a fighter), or something else?")
+    """"bout" when the player's words where bouts are fought (an arena, a bookmaker's
+    pit, a tavern) ask to fight in one, else ""."""
+    system = ("In a role-playing game the character is where bouts are fought for a purse: "
+              "an arena, a bookmaker's pit or a tavern. Answer from the words alone: does "
+              "the character ask to fight a bout themselves (be put in a match, take on a fighter), or something else?")
     messages = [{"role": "system", "content": system}]
     for said, answer in _BOUT_DEMOS:
         messages.append({"role": "user", "content": f"The words: {said}"})

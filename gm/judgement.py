@@ -764,6 +764,9 @@ _ABOUT_SOMEBODY = frozenset({
     "harvest",
     # Whom the player gives themselves up to (`Engine._op_surrender`, 2026-11-15).
     "surrender",
+    # The house a bout is asked of, ahead of a brawl's winner (`Engine._op_bout`,
+    # 2026-11-28). Written by the act table only, always with a real ref.
+    "bout",
 })
 
 
