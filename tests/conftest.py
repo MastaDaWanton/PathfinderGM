@@ -117,6 +117,10 @@ def _no_test_waits_on_the_written_opening(monkeypatch):
     from gm import interpret as interpret_mod
 
     monkeypatch.setattr(interpret_mod, "ENABLED", False)
+    # And its second reading of the words no act covered (`account_for_clauses`): a test
+    # that scripts the reader's replies would have one spent on it.
+    # tests/test_clause_coverage.py turns it back on.
+    monkeypatch.setattr(interpret_mod, "REREAD", False)
     interpret_mod._READINGS.clear()
     # And the mention labeller (gm/mentions.py), for the same reason: one label call per
     # groomed beat. The code-settled names still attribute with it off.

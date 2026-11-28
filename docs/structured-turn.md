@@ -488,6 +488,47 @@ and a say no action owns where its words were said (#30: "go to the barracks and
 one of the soldiers" was read `go` + `attack`, so no row owned the say, and the challenge
 went to the alchemist before the walk). `address_the_named` asks who hears it from there.
 
+### Every clause accounted for (playtest 2026-11-27, fix/pt-coverage)
+
+The reader already gave each act a `span` of the player's words, but nothing compared the
+spans with the sentence. Her fling ("…and fling it into the crowd of onlookers") and her
+"…before going over to Pipen to collect my earnings" came back with no act, and
+`dropped: []` both times. The owner lost "and say a kiss on the cheek will suffice" the
+same way.
+
+- **The check is structure only.** `interpret.uncovered` marks the characters that some
+  span covers. That includes act spans, claims, and the raw reply's spans that
+  `merge_repeats` folded. A leftover stretch counts only if it holds a word outside a closed
+  list of function words (`_FILLER`). The speech verbs are on that list only in a line
+  that quotes something.
+- **When it doesn't run.** There is no second reading for a question, for a reading of
+  nothing, or for a reading with an act whose span was not the player's words. In that
+  last case what the act covered is unknown.
+- **The repair is a targeted call** (`account_for_clauses`). Each stretch, at most two, is
+  read once more by the same reader. Only the last message is new, so the model's prompt
+  cache serves the rest. The answer is grounded against the stretch, and each act is
+  inserted where its span stands in the sentence. `dropped` records what was left over and
+  what came back.
+- **Measured** on the 95 logged turns of every save in the owner's data: the check flags
+  7, and 5 of those are real drops. The other two are her "Ii ask" (a typo) and "I call
+  back … as I walk away".
+- **Live re-reads (gemma-4-12B, 2026-11-28).** Asked of her logged first readings, the
+  re-read recovered all 4 drops: the fling, the earnings clause, the kiss line and Jack's
+  second sentence. The earnings clause comes back `intended`, because "before going…"
+  read alone is a gerund clause. The clause is now accounted for, but it builds no op.
+
+Flourishes need nothing new. Once read, the fling is an `other` act, and the deed reader
+already owes every `other` act to the page (`deed_reader.OWED_ACTS`).
+
+**Undone deeds are never shown done** (`gm/checks/refused_deed.py`, class F). It flags
+two kinds of act. The first is a hand-over or purchase that the table could not build
+(`missing`/`unheld`) or that the engine moved nothing for. The second is an act whose own
+ops were all refused. The deed reader then reads the page for those acts only. A `shown`
+verdict gets one rewrite without the deed, with the reason in its place. If the rewrite
+fails, the backstop puts the reason there in the player's terms. The deeds repair
+(`_show_declared`) is held to the same list. That repair was what wrote her "You press the
+coin into the innkeeper's palm".
+
 ## Backward: the narration (lane N)
 
 The prose call's JSON is NOT given new fields. It was cut back to one field because

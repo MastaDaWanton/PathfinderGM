@@ -2745,11 +2745,16 @@ class GMAgent:
                                    + "; ".join(said_by_slot)
                                    + " — the player's say slot tells it: left")
             if unshown:
+                from .checks import refused_deed as _refused_deed
+
                 text, deed_notes, deed_attempts = self._show_declared(
                     text, unshown, player_input, earlier=earlier, brief=brief,
                     facts=facts, known=self._known_names() | extra,
                     shown=[d for d in owed if d not in unshown],
-                    whole=len(unshown) == len(owed))
+                    whole=len(unshown) == len(owed),
+                    undone=tuple(s for s, _why in _refused_deed.undone(
+                        getattr(self, "reading", None), player_input, self.engine.scene,
+                        outcomes)))
                 repairs += deed_notes
                 attempts += deed_attempts
         # And the player's own blows the engine rolled this turn: every one on the page,
@@ -4096,7 +4101,8 @@ class GMAgent:
     def _show_declared(self, text: str, unshown: list[dict], player_input: str, *,
                        earlier: list[str] | None, brief: str, facts: list[str] | None,
                        known: set[str], shown: list[dict] | None = None,
-                       whole: bool = False) -> tuple[str, list[str], list[Attempt]]:
+                       whole: bool = False, undone: tuple[str, ...] = ()
+                       ) -> tuple[str, list[str], list[Attempt]]:
         """The player declared deeds the beat never wrote (owner, 2026-10-01: "describing
         the action as it plays out instead of picking up after the actions i described
         are finished"). One small call for those deeds alone, in the player's order, put
@@ -4177,6 +4183,17 @@ class GMAgent:
                     lost = [str(d.get("span") or d["act"]) for d in unshown
                             if not narration_mod.shows_deed(passage, d)]
                 why = ("does not show " + ", ".join(lost)) if lost else ""
+            if not why and undone and self._deed_reader_on():
+                # And none of what the engine did not do (gm/checks/refused_deed.py).
+                # Playtest 2026-11-27, her line 51: asked for "I will take the raised
+                # floor" alone, this passage wrote "You press the coin into the
+                # innkeeper's palm" — the give the engine had answered "not carrying".
+                got = self._read_deeds(passage, list(undone), player_input)
+                done = [v.span for v in got.verdicts if v.verdict == "shown"]
+                why = (f"shows {', '.join(done)}, which did not happen" if done
+                       # Unread is not believed: the backstop's own spans cannot carry it.
+                       else "could not be read for what did not happen" if got.error
+                       else "")
             if not why:
                 break
             messages = messages + [
@@ -4184,8 +4201,12 @@ class GMAgent:
                 {"role": "user", "content": f"That passage {why}. Write it again: only "
                                             f"{'; '.join(deeds)}, nothing else."}]
         if why:
-            line = narration_mod.declared_line(player_input, deeds, whole=whole,
-                                               said=scene.said)
+            # Never the whole line when part of it did not happen: it would print the
+            # undone deed in the player's own words, as done.
+            line = narration_mod.declared_line(player_input, deeds,
+                                               whole=whole and not undone, said=scene.said)
+            if any(narration_mod.to_second_person(u).lower() in line.lower() for u in undone):
+                line = ""          # its fallback to the whole line carried one anyway
             if not line:
                 return text, [f"declared and not shown: {'; '.join(deeds)} — the passage "
                               f"did not hold ({why}); kept as written"], attempts
