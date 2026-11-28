@@ -21180,6 +21180,9 @@ class Engine:
             bits.append(note)
         effect = {"kind": "biome", "biome": going_to.terrain, "was": was_ground,
                   "left": left, "place": self.scene.at, "was_place": was_place,
+                  # Never stood here before this walk: what a beat's weight reads
+                  # (`planned.beat_weight`, Inform's first-visit description).
+                  "first": bool(new_here),
                   "fight_ended": fight_ended, "went_by": list(went_by),
                   "pursued_by": list(chasing), "waylaid_by": list(waiting),
                   "met": met.kind if met is not None else ""}

@@ -10007,7 +10007,23 @@ def settle_descriptions(scene, beat: str, player_text: str = "",
     # through (the last-word rule, item 4, in its second copy).
     addressed = _name_words(redact_speech(player_text or ""))
     owed: list[str] = []
+    from rules import awareness
+
+    pc = scene.pc() if hasattr(scene, "pc") else None
+    zones = getattr(scene, "zones", None) or {}
+    squares = getattr(scene, "positions", None) or {}
     for ref, a in (getattr(scene, "actors", {}) or {}).items():
+        # Only somebody the player can see is owed a face. Measured on the rich-prose
+        # replay (2026-11-28, her inn): Drenn Ironvale stood at the inn hidden
+        # (`state.hidden`), out of PEOPLE HERE NOW, and the open matter's sentence named
+        # him ("…Drenn Ironvale is in need of more Glowvine"), so this appended his face
+        # and gear — a man nobody could see described as standing there, on every
+        # replay of the line. A name spoken is not a person seen; the creatures' rule
+        # (`creatures_unseen_described`) already skipped the hidden.
+        if not a.is_pc and (not awareness.sees(scene, pc, a) or (
+                not getattr(scene, "in_encounter", False)
+                and zones.get(ref) == "far" and ref not in squares)):
+            continue
         kept = getattr(a, "described_as", None) or []
         if (not a.is_pc and getattr(a, "described", False) and kept
                 and not any(_describes(str(s)) for s in kept)):

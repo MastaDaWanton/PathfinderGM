@@ -1,0 +1,244 @@
+# The narrator's demonstration library (gm/passages.py).
+#
+# One worked example per block: what the engine handed the narrator (FACTS), and the
+# passage written from them (PROSE). The narrator is shown ONE of these beside its own
+# facts, of the beat's kind, walked so the same one never comes twice running. A long
+# one is shown on a beat that matters (arriving somewhere new, meeting someone, a fight
+# ending, a discovery); a short one on an ordinary beat.
+#
+# Rules for every passage, because the narrator copies what it is shown:
+# - Every detail in PROSE is in its FACTS. A passage that adds a detail of its own
+#   teaches the narrator to invent (62% of WikiBio's reference texts did, and models
+#   trained on them invent: Dhingra et al. 2019).
+# - No world's words: no place, person or people that any world holds, no proper names
+#   at all. People are their roles: "the rope-maker", "the toll-woman".
+# - WORDS lists this passage's own distinctive words. If one turns up on the page and the
+#   real scene does not hold it, the slot is asked again (`planned.demo_leak`).
+# - No feelings decided for the player, no "tension in the air", no question at the end.
+# - Second person, present tense, plain words. Vary how passages open: if every one
+#   starts with "You", so will the game.
+#
+# Header line: === <kind> | <long or short>
+# Kinds: arrival, conversation, fight, discovery, rest, craft, act.
+
+=== arrival | long
+WORDS: rope-walk, hemp, tar
+FACTS:
+The engine decided this: you walk from the square to the rope-walk. You are at the rope-walk now.
+- this spot in its own words: A covered alley a furlong long, where the rope is laid.
+- underfoot: a long packed-earth floor between wooden posts
+- the light: morning, daylight through gaps in the roof
+- a sound: hemp creaking on the hooks
+- a smell: tar
+- the crowd: none
+PROSE:
+The square falls away behind you and the rope-walk opens ahead, a covered alley so long its far end is only a pale square of daylight. Daylight comes down in thin bars through the gaps in the roof and lies across the packed-earth floor between the posts. Somewhere along the hooks the hemp creaks as it settles. The smell of tar hangs under the roof, thick enough to taste.
+
+=== arrival | long
+WORDS: salt-house, salt-boiler, brine, pans, hooked knife
+FACTS:
+The engine decided this: you go down the lane to the salt-house. You are at the salt-house now. The salt-boiler is here.
+- this spot in its own words: Where the brine is boiled down, and the tax on it taken.
+- underfoot: a low brick shed of shallow pans and stacked sacks
+- the light: evening, the light going, dusk coming on
+- a smell: wet ash
+- someone here: the salt-boiler, broad hands cracked white at the knuckles; wears an artisan's outfit: a buttoned work shirt and drawstring trousers under a heavy apron; carries a hooked knife at the belt; build: thick-set and solid; looks: funny-looking, all angles and awkwardness
+PROSE:
+At the bottom of the lane the salt-house squats low against the dusk, its shallow pans set in rows inside the brick walls and its sacks stacked to the rafters. The last of the evening light barely reaches past the door. Wet ash is the first thing you smell, then the brine under it. The salt-boiler stands among the pans, thick-set and solid in a heavy apron over a buttoned work shirt, a hooked knife at the belt. It is an awkward, all-angles face, oddly put together, above broad hands cracked white at the knuckles.
+
+=== arrival | long
+WORDS: tollgate, gate-warden, glaive
+FACTS:
+The engine decided this: you walk up the road to the tollgate. You are at the tollgate now. The gate-warden is here.
+- this spot in its own words: A barred gate across the road, and a hut beside it.
+- underfoot: packed road between two fence-posts
+- the daylight: morning, daylight
+- someone here: the gate-warden, a healed break in the jaw that set a little crooked; wears an explorer's outfit: sturdy boots, breeches, gloves and a heavy cloak; half-plate (heavy armour, steel from shoulder to shin); carries a glaive held upright, taller than they are; build: large, head and shoulders over a grown human, heavily muscled; looks: good-looking
+PROSE:
+The road narrows to the packed earth between two fence-posts, and the tollgate's bar lies across it in the morning daylight, a hut squatting beside it. The gate-warden fills the space beside the bar: head and shoulders over anyone you have passed on the road, heavily muscled, steel from shoulder to shin under a heavy cloak. A glaive stands upright in one gloved hand, taller even than they are. Under all of it the face is a handsome one, the jaw only a little crooked where an old break set badly.
+
+=== arrival | short
+WORDS: cooperage, staves, barrel-hoops
+FACTS:
+The engine decided this: you walk to the cooperage. You are at the cooperage now.
+- underfoot: a yard of stacked staves and barrel-hoops
+- a smell: fresh-cut oak
+PROSE:
+You cross into the cooperage yard, where staves stand stacked in leaning ranks beside piles of barrel-hoops. The air smells of fresh-cut oak.
+
+=== arrival | short
+WORDS: landing, tarred planks, spray
+FACTS:
+The engine decided this: you walk back to the landing. You are at the landing now.
+- underfoot: tarred planks, wet with spray
+- the light: early morning, first light, grey and low
+PROSE:
+Back at the landing, the tarred planks are wet with spray under your boots. The first light is still grey and low over the water.
+
+=== conversation | long
+WORDS: toll-woman, tally-stick, causeway, short spear
+FACTS:
+The engine decided this: you say to the toll-woman: "What does it cost to cross with a handcart?" You are in conversation with the toll-woman. Show the player saying it, once, and stop there: the toll-woman's answer is written next, so none of it here.
+- this spot in its own words: The narrow end of the causeway, where every crossing pays.
+- the hour: midday
+- a sound: wind across the open water
+- someone here: the toll-woman, a tally-stick tucked behind one ear; wears a traveler's outfit: a hooded cloak over a jacket and breeches; carries a short spear held upright; build: easy and sure on their feet; looks: striking, the kind of looks people turn for
+PROSE:
+The wind comes hard across the open water at the narrow end of the causeway, tugging at your sleeves. The toll-woman stands where every crossing has to pass her, a short spear held upright beside her and the wind working at her hooded cloak. She is the kind of striking that makes people pay the toll without arguing, easy on her feet, a tally-stick tucked behind one ear. You step up to her in the midday light. "What does it cost to cross with a handcart?"
+
+=== conversation | long
+WORDS: chandler, candle-moulds, tallow
+FACTS:
+The engine decided this: you say to the chandler: "Who else in town buys tallow by the barrel?" You are in conversation with the chandler. Show the player saying it, once, and stop there: the chandler's answer is written next, so none of it here.
+- underfoot: a narrow shop, its shelves crowded with candle-moulds
+- the light: late evening, one lamp lit on the counter
+- a smell: warm tallow
+- someone here: the chandler, grey stubble and a burn scar across the back of one hand; wears an artisan's outfit: plain work clothes, sleeves rolled, an apron tied at the waist; build: slightly built
+PROSE:
+One lamp burns on the counter, and its light reaches only so far along the shelves of candle-moulds before the shop goes dim. Warm tallow thickens the air. Across the counter the chandler waits, a slight figure with sleeves rolled and an apron tied at the waist, grey stubble catching the lamplight and a burn scar pale across the back of one hand. You lean on the wood. "Who else in town buys tallow by the barrel?"
+
+=== conversation | short
+WORDS: potter, kiln
+FACTS:
+The engine decided this: you ask the potter whether the kiln is lit tonight. You are in conversation with the potter.
+- a smell: damp clay
+PROSE:
+Over the smell of damp clay, you ask the potter whether the kiln is lit tonight.
+
+=== conversation | short
+WORDS: drover, herd
+FACTS:
+The engine decided this: you say to the drover: "Which road did the herd come in by?" You are in conversation with the drover.
+- the hour: afternoon
+PROSE:
+You catch the drover's eye in the afternoon light and ask, "Which road did the herd come in by?"
+
+=== fight | long
+WORDS: eel-catcher, sluice
+FACTS:
+The engine decided this: you hit the eel-catcher with your staff: a heavy blow that lands hard. The eel-catcher is down. The fighting stops. Still standing: you.
+- underfoot: a stone sluice-edge slick with weed
+- a sound: water pouring through the sluice
+- the crowd: none
+PROSE:
+Your staff comes round low and hard and takes the eel-catcher across the ribs, and the weight of it folds them over. They go down on the slick stone of the sluice-edge and stay down. The fight is done. For the first time since it began you hear the water again, pouring through the sluice beside you as if nothing had happened.
+
+=== fight | long
+WORDS: hound-keeper, kennel
+FACTS:
+The engine decided this: the hound-keeper swings at you and misses: badly wide. You hit the hound-keeper with your fist: a solid blow that lands true. The hound-keeper is down. The fighting stops. Still standing: you.
+- underfoot: a kennel yard of trampled straw
+- a smell: wet dog
+PROSE:
+The hound-keeper's swing goes badly wide, all shoulder and no aim, and leaves them open. Your fist lands square and true, and they drop into the trampled straw of the kennel yard. Nobody gets up. In the quiet that follows, the yard smells of wet dog and churned straw.
+
+=== fight | short
+WORDS: bargeman
+FACTS:
+The engine decided this: you hit the bargeman: a glancing blow that barely bites. The bargeman is hurt but steady.
+PROSE:
+Your blow only glances off the bargeman, and they shake it off and square up again.
+
+=== discovery | long
+WORDS: reliquary, niche, plaster
+FACTS:
+The engine decided this: you search the chapel wall and find a niche behind loose plaster; in it, a small wooden reliquary.
+- underfoot: a cold chapel of bare benches
+- the light: little light, through one high window
+- a smell: damp plaster
+PROSE:
+You work along the chapel wall, pressing at the plaster, and one patch shifts under your palm. It comes away in damp crumbs and the smell of wet plaster rises from the gap. Behind it is a niche cut into the stone, and in the niche a small wooden reliquary, just where the light from the one high window cannot reach. The bare benches behind you are empty.
+
+=== discovery | long
+WORDS: grate, iron rungs, barrels
+FACTS:
+The engine decided this: you search the cellar and find a way down: an iron grate in the floor, with rungs below it.
+- underfoot: a low cellar of barrels and flagstones
+- the light: none of its own; your lamp
+- a sound: water dripping somewhere below
+PROSE:
+Your lamp moves over the barrels and down to the flagstones, and one stone is not a stone at all but an iron grate set flush with the floor. Below it, iron rungs run down into the dark past the reach of the light. From somewhere under them comes the slow drip of water.
+
+=== discovery | short
+WORDS: counting room
+FACTS:
+The engine decided this: you search the counting room and find nothing hidden.
+- underfoot: a counting room of desks and shelves
+PROSE:
+You go over the desks and along the shelves of the counting room, board by board, and turn up nothing that was not in plain sight.
+
+=== rest | long
+WORDS: hay, rafters
+FACTS:
+The engine decided this: you sleep through the night in the hayloft and wake at first light, rested.
+- underfoot: a hayloft under low rafters
+- a sound: a horse shifting below
+- a smell: hay
+- the light: early morning, first light, grey and low
+PROSE:
+You bed down in the hay under the low rafters, and the smell of it is the last thing you notice before sleep. Through the night a horse shifts its weight somewhere below, and nothing else disturbs you. You wake to first light, grey and low through the boards, rested.
+
+=== rest | short
+WORDS: milestone
+FACTS:
+The engine decided this: you wait an hour by the milestone. It is afternoon now.
+- a sound: wind along the road
+PROSE:
+You wait out the hour by the milestone with the wind running along the road, until the afternoon has worn on.
+
+=== rest | short
+WORDS: porch
+FACTS:
+The engine decided this: you sit and rest for a while on the porch. Nobody comes.
+PROSE:
+You sit on the porch and let the time pass. Nobody comes.
+
+=== craft | long
+WORDS: reed-bed, rushes, mallow
+FACTS:
+The engine decided this: you forage for an hour along the reed-bed and gather two handfuls of marsh mallow root.
+- underfoot: soft mud between stands of rushes
+- a sound: rushes rattling in the wind
+- a smell: mud
+PROSE:
+You work your way along the edge of the reed-bed, boots sinking in the soft mud between the stands of rushes. The rushes rattle around you whenever the wind gets into them. It takes the best part of the hour, digging with your fingers where the mud smells richest, but you come away with both hands full of marsh mallow root.
+
+=== craft | short
+WORDS: stroke after stroke
+FACTS:
+The engine decided this: you spend an hour at the bench sharpening your blade; it is done.
+PROSE:
+The hour at the bench goes into the edge, stroke after stroke, until the blade is done.
+
+=== craft | short
+WORDS: hedge-bank, nettles
+FACTS:
+The engine decided this: you forage an hour along the hedge-bank and find nothing worth taking.
+- a smell: crushed nettles
+PROSE:
+An hour along the hedge-bank, in the smell of crushed nettles, turns up nothing worth taking.
+
+=== act | long
+WORDS: loaf, baker, flour-dusted
+FACTS:
+The engine decided this: you buy a loaf from the baker for two coppers.
+- underfoot: a shopfront with a board of loaves
+- a smell: warm bread
+- someone here: the baker, flour-dusted to the elbows
+PROSE:
+The smell of warm bread reaches you before the shopfront does. The baker, flour-dusted to the elbows, takes your coppers and hands a loaf across the board. It is still warm through the crust.
+
+=== act | short
+WORDS: lantern
+FACTS:
+The engine decided this: you light your lantern.
+- the light: late evening
+PROSE:
+You strike a light and the lantern takes, pushing back the late evening a little.
+
+=== act | short
+WORDS: ford
+FACTS:
+The engine decided this: you read the notice pinned by the door. It says the ford is closed.
+PROSE:
+You lean in to read the notice pinned by the door. The ford is closed.

@@ -6264,6 +6264,13 @@ def _finish(c, agent, resolution, narration, player_input, plan, hand_over=True,
                     who.appearance,
                     faces_mod.people_seen_before(who, c.scene.people.values()))
                 line = narration_mod.a_face_for(who.name, shown)
+                # What they wear and carry, their build and looks, in code beside the face
+                # (`gm.person_look.sentence`, the owner's ask of 2026-11-28): in the brief
+                # alone the narrator used it on 0 of 12 probe pages.
+                from gm import person_look
+
+                gear = person_look.sentence(who, c.scene) if line else ""
+                line = f"{line} {gear}" if gear else line
                 if not line or who.appearance in text or shown in text:
                     # Their people's line is already on the page. Not marked described —
                     # it may have been said of somebody else — but not said twice either.
