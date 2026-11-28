@@ -1914,6 +1914,7 @@ def unname_strangers(text: str, known: set[str], *, who=None,
 
     replaced: set[str] = set()
     plain: list[tuple[int, int, str]] = []
+    absent: list[tuple[int, int]] = []
     for start, end, matched, poss in keep:
         stripped = re.sub(r"['’]s$", "", matched)
         # A count or a possessive in front ("the two Orcs", "your Lucerne hammer") makes
@@ -1946,6 +1947,7 @@ def unname_strangers(text: str, known: set[str], *, who=None,
             continue
         if not label:
             _cut_sentence(start)
+            absent.append((start, end))
             continue
         before = text[:start].rstrip()
         if before.endswith(",") and re.match(r"\s*[,.!?;:\"“”'‘’]", text[end:] or "."):
@@ -1978,6 +1980,14 @@ def unname_strangers(text: str, known: set[str], *, who=None,
     for start, end, replacement in sorted(edits, key=lambda e: -e[0]):
         out = out[:start] + replacement + out[end:]
     out = re.sub(r"  +", " ", out).strip()
+    if (not out or not re.search(r"[a-zA-Z]", out)) and absent:
+        # The cut would leave nothing: the whole beat is about somebody who is not here.
+        # Plain English then, never a placeholder title: "someone" (owner 2026-11-28).
+        out = text
+        for start, end in sorted(absent, key=lambda e: -e[0]):
+            word = "Someone" if _opens_sentence(text, start) else "someone"
+            out = out[:start] + word + out[end:]
+        out = re.sub(r"  +", " ", out).strip()
     if not out or not re.search(r"[a-zA-Z]", out):
         return text, []
     return out, replaced
