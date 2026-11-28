@@ -104,10 +104,6 @@ def _tell(c, resolution, line: str) -> JsonResponse:
     elif tell:
         # The narrator down: the engine's lines are the page, as every door's are.
         c.transcript.append({"who": "gm", "kind": "consequence", "text": tell})
-    if done and not closing.rstrip().endswith("?"):
-        # The endpoint framed, as every turn and the craft excursion end (playtest
-        # 2026-11-20 #4: a move ended on the look's line, with no question).
-        c.transcript.append({"who": "gm", "text": "What do you do?"})
     pc = c.scene.pc()
     # A refused move is history only as the try and its refusal (owner ask 2026-11-26 A4):
     # "(From the region map: I set out north-east ...)" read to the next turn's narrator as

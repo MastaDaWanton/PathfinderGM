@@ -287,5 +287,5 @@ def test_the_template_never_narrates_past_the_hand_off(tmp_path):
             cm.open_the_story(c, written=False)
         text = c.transcript[-1]["text"]
         assert openings.crossed(text, c.scene.start) == [], (sid, text)
-        assert text.rstrip().endswith("What do you do?"), sid
+        assert not text.rstrip().endswith("?"), sid  # beats end on the scene (owner, 2026-11-28)
         assert doc["hand_off"]["moment"] in text, sid

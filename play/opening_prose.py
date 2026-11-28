@@ -121,7 +121,7 @@ EXAMPLE = {
         "The template says: Low tide. You are on the landing among slate roofs and "
         "stone stairs. You are Teodor Vance, Marrish, a long way from anyone who knows "
         "you, with a boat-hook in hand. You came to be across the water by noon. You "
-        "are waiting for the ferry. The porters have stopped talking. What do you do?"
+        "are waiting for the ferry. The porters have stopped talking."
     ),
     "assistant": json.dumps({"opening": (
         "Hollin Stair is a village that climbs its cliff in flights of wet stone, "
@@ -149,7 +149,7 @@ EXAMPLE = {
         "says, without looking at you. 'Then you are waiting on the reeve, same as "
         "the rest of us.'\n\n"
         "You could ask him what a stopped ferry means here, go up the stair and find "
-        "whoever owns the boats, or open the letter while you wait. What do you do?"
+        "whoever owns the boats, or open the letter while you wait."
     ), "suggestions": [
         "Ask the porter beside me what a stopped ferry means here",
         "Climb the stair and find who owns the boats",

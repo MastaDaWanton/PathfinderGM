@@ -75,9 +75,11 @@ def test_every_combat_example_offers_suggestions_too():
         assert 2 <= len(ex["reply"]["suggestions"]) <= 3
 
 
-def test_every_combat_example_hands_the_turn_back():
+def test_every_combat_example_ends_on_the_scene():
+    """It was "hands the turn back" (a question in every example); the owner removed the
+    question on 2026-11-28, and the examples are what the model copies."""
     for ex in prompts.COMBAT_EXAMPLES:
-        assert "?" in ex["reply"]["narration"]
+        assert not ex["reply"]["narration"].rstrip().endswith("?")
 
 
 # --- the floors differ ------------------------------------------------------------------

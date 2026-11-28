@@ -657,7 +657,12 @@ def carrying(pc) -> str:
     weapon = (getattr(pc, "equipped", "") or "").strip()
     armour = (getattr(pc, "armour", "") or "").strip()
     bits = []
-    if weapon and weapon.lower() not in ("unarmed", "none"):
+    # A bite or a claw is the body, never a thing at your side (owner note 3 of
+    # 2026-11-27: "carry a bite at your side"). `natural_weapon` is the sheet's own
+    # answer for what the race grants; lane pt-creation keeps it out of the hand.
+    natural = getattr(pc, "natural_weapon", None)
+    if weapon and weapon.lower() not in ("unarmed", "none") \
+            and not (callable(natural) and natural(weapon)):
         bits.append(f"with {_article(weapon)} {weapon} at your side")
     if armour and armour.lower() != "none":
         bits.append(f"in {armour}")
@@ -765,7 +770,7 @@ def compose(campaign, standing: str) -> str:
     # already shows it in the paragraph above.
     could = suggestions_for(here)
     now = (f"You could {_lower_first(could[0])}, {_lower_first(could[1])}, or "
-           f"{_lower_first(could[2])}. What do you do?")
+           f"{_lower_first(could[2])}.")
 
     parts = [p for p in (
         f"{where} {preface}".strip(),
@@ -833,7 +838,7 @@ def _now(here: Situation) -> str:
         choices = f"You could {_lower_first(could[0])} or {_lower_first(could[1])}."
     else:
         choices = ""
-    return " ".join(b for b in (here.moment.strip(), choices, "What do you do?") if b)
+    return " ".join(b for b in (here.moment.strip(), choices) if b)
 
 
 # --- the room ----------------------------------------------------------------------------------

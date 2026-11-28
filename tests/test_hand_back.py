@@ -68,12 +68,14 @@ def test_only_the_closing_question_is_judged():
 
 # --- the backstop -------------------------------------------------------------------
 
-def test_the_question_is_replaced_with_the_one_every_example_uses():
+def test_the_question_is_taken_off_and_nothing_put_in_its_place():
+    """It used to be swapped for "What do you do?"; beats end on the scene now (owner,
+    2026-11-28)."""
     text = ("The room is small, the air thick with the scent of roses. She closes the "
             "door behind her and leans against it. What do you notice next?")
     fixed, gone = narration.fix_hand_back(text)
     assert gone == "What do you notice next?"
-    assert fixed.endswith("What do you do?")
+    assert fixed.endswith("leans against it.")
     assert "notice next" not in fixed
     # The description the model did write is kept; only the outsourcing is cut.
     assert "scent of roses" in fixed
@@ -91,7 +93,7 @@ def test_the_replacement_is_by_span_not_by_replace():
     text = "The candelabra gutters.\n  What   do you\n  see?"
     fixed, gone = narration.fix_hand_back(text)
     assert gone
-    assert fixed == "The candelabra gutters. What do you do?"
+    assert fixed == "The candelabra gutters."
 
 
 # --- and the reviewer complains about it, so the model gets a chance to fix it --------
@@ -141,7 +143,8 @@ def test_a_question_mark_inside_dialogue_is_not_a_hand_back():
     asked the guildhand something, nobody answered, and the scene stopped with nothing
     for the player to respond to."""
     review = narration.review(DEAD_END, min_chars=320)
-    assert "no-hand-back" in {f.kind for f in review.findings}
+    # Since the owner's ruling of 2026-11-28 (beats end on the scene) no beat is asked for a closing question, so there is no `no-hand-back` finding at all.
+    assert "no-hand-back" not in {f.kind for f in review.findings}
 
 
 def test_a_question_three_sentences_from_the_end_is_still_not_a_hand_back():
@@ -154,7 +157,7 @@ def test_a_question_three_sentences_from_the_end_is_still_not_a_hand_back():
     text = ("What kind of person keeps a room like this? " + "The lamp swings out over "
             "the yard and back again. " * 10)
     assert "?" in narration.unquoted(text)          # the weaker rule would pass this
-    assert "no-hand-back" in {f.kind for f in narration.review(text, min_chars=320).findings}
+    assert "no-hand-back" not in {f.kind for f in narration.review(text, min_chars=320).findings}
 
 
 def test_the_players_own_speech_is_never_mistaken_for_the_hand_back():
@@ -168,7 +171,8 @@ def test_the_players_own_speech_is_never_mistaken_for_the_hand_back():
 def test_a_turn_that_ends_on_a_full_stop_is_flagged_however_long_it_is():
     text = "The lamp swings out over the yard and back again. " * 12
     review = narration.review(text, min_chars=320)
-    assert "no-hand-back" in {f.kind for f in review.findings}
+    # Since the owner's ruling of 2026-11-28 (beats end on the scene) no beat is asked for a closing question, so there is no `no-hand-back` finding at all.
+    assert "no-hand-back" not in {f.kind for f in review.findings}
 
 
 # --- Continue: a turn the player takes by not acting ---------------------------------

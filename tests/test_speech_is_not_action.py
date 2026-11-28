@@ -160,7 +160,7 @@ def test_a_turn_where_the_player_spoke_never_gets_the_holding_line():
         'I ask the clerk if he wants coin', ["the clerk", "the apprentice"], turn=0)
     assert "The moment holds" not in said
     assert "clerk" in said
-    assert said.endswith("What do you do?")
+    assert not said.endswith("?"), "beats end on the scene (owner, 2026-11-28)"
 
     src = (Path(__file__).resolve().parents[1] / "play" / "views.py").read_text(
         encoding="utf-8")

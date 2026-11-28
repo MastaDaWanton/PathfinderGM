@@ -192,9 +192,9 @@ def test_a_quote_handed_back_on_its_comma_closes_inside_the_quote():
     do you do?" on 0.3.4 (docs/fix-plan-2026-09-30.md, Lane A, "a dangling ,'.")."""
     from gm import narration
 
-    said, changed = narration.ensure_hand_back("He waits by the door. 'Go home,'")
-    assert changed and said == "He waits by the door. 'Go home.' What do you do?"
-    assert narration.ensure_hand_back('He says, "Fine."')[0] == 'He says, "Fine." What do you do?'
+    said, changed = narration.end_on_the_scene("He waits by the door. 'Go home,'")
+    assert said == "He waits by the door. 'Go home.'" and not changed
+    assert narration.end_on_the_scene('He says, "Fine."')[0] == 'He says, "Fine."'
 
 
 def test_searching_for_tracks_seeks_nobody():

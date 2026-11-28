@@ -131,7 +131,12 @@ def note(outcomes, *, turn: int, hist: int = 0, spoke_with: str = "", where: str
             shape = "went to {where}"
         # Who an introduce made, by the names the engine gave them — not the `who` the
         # plan asked for, which is a description.
+        # A loot's `ref` is the looter and its `from` the body (engine `_loot`): read by
+        # `ref`, playtest 2026-11-27 remembered both her loots as "you stripped Purple
+        # Stapler" — herself. `from` elsewhere is a regard's old number or a source, so
+        # only a loot reads it.
         who = (_introduced(o) if op == "introduce" else "") or \
+            (_named(o, ("from",), names, places) if op == "loot" else "") or \
             _named(o, ("ref", "to", "from_", "target", "who"), names, places)
         if op == "introduce" and not who:
             continue

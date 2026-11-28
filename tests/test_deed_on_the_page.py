@@ -40,7 +40,7 @@ READING = {"question": False, "actions": [{"act": "other", "target": "Vroka",
 # The shape of the owner's beat, shortened and reworded: it opens on her reaction.
 BEAT = ("Vroka's eyes travel back to you, and a small, amused smile plays on her lips. "
         "She leans against the archway. 'A bold play,' she says. The guard at the post "
-        "shifts his weight. What do you do?")
+        "shifts his weight.")
 STILL = [SimpleNamespace(op="narrate_only", status="resolved", tell="")]
 # What the model wrote when asked, live, 2026-10-05 (the second turn's repair call):
 # the flirt in other words, which the cue word refused.
@@ -193,7 +193,7 @@ def test_the_reader_is_asked_closed_questions():
     one = schema["properties"]["d1"]
     assert one["required"] == ["sentence", "how"]
     assert one["properties"]["how"]["enum"] == ["shown", "after", "absent"]
-    assert one["properties"]["sentence"]["enum"] == ["0", "1", "2", "3", "4", "5"]
+    assert one["properties"]["sentence"]["enum"] == ["0", "1", "2", "3", "4"]
     assert "d1. flirt with Vroka" in messages[-1]["content"]
     assert "1. Vroka's eyes travel back to you" in messages[-1]["content"]
 
@@ -243,7 +243,7 @@ def test_the_owners_turn_gets_the_flirt_written_first(gate):
     st.reads = [_verdict("after", 1), _verdict("shown", 1)]
     st.passages = [PASSAGE]
     out, repairs, attempts = _groom(gm)
-    assert out.startswith(PASSAGE) and out.endswith("What do you do?")
+    assert out.startswith(PASSAGE) and out.endswith(".")
     assert BEAT in out
     assert any(r == "declared and not shown: wrote flirt with Vroka" for r in repairs), repairs
     # The beat was read, then the passage; and both reads are in the turn log.
@@ -414,7 +414,7 @@ def test_the_bench_loads_and_its_labels_are_what_the_doc_says():
 
 NAP = ("You sway on your feet, and the ground comes up to meet you; sleep takes you where "
        "you stand. When you open your eyes the sky has gone the colour of a bruise. You sit "
-       "up, stiff, and rub your face. That was a long nap. What do you do?")
+       "up, stiff, and rub your face. That was a long nap.")
 
 
 def _sleeper(monkeypatch, answer, *, asleep=True):

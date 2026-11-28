@@ -137,7 +137,7 @@ def test_the_hand_off_is_not_crossed(worlds, tmp_path, start_id):
     doc = openings.get(start_id)
     assert openings.crossed(text, c.scene.start) == []
     assert doc["hand_off"]["moment"] in text
-    assert text.rstrip().endswith("What do you do?")
+    assert not text.rstrip().endswith("?")  # beats end on the scene (owner, 2026-11-28)
     assert "$" not in text
     scene = c.scene
     assert not scene.awaiting and c.turn_log == []

@@ -280,7 +280,7 @@ def test_a_prospect_from_the_panel_is_told_like_a_forage(client):
     d = r.json()
     book = cm.current().transcript[before:]
     assert "prospect for ore" in book[0]["text"]
-    assert "Gathered:" in book[1]["text"] and book[-1]["text"] == "What do you do?"
+    assert "Gathered:" in book[1]["text"] and "What do you do?" not in book[-1]["text"]
     assert d["suggestions"][0] in ("Keep prospecting",) or "Approach" in d["suggestions"][0]
     assert client.told, "the closing never reached the narrator"
     opening, tells, line = client.told[-1]
@@ -302,7 +302,7 @@ def test_a_refused_excursion_tells_no_hours_passing(client):
     r = client.post("/api/craftaction", data=json.dumps(
         {"action": "alchemist:quarry", "hours": 2}), content_type="application/json")
     assert r.status_code == 200
-    line = cm.current().transcript[-2]["text"]
+    line = cm.current().transcript[-1]["text"]
     assert line.startswith("No gathering happens.") and "hours pass" not in line, line
 
 

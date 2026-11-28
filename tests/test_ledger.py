@@ -169,3 +169,15 @@ def test_what_was_said_is_kept_in_the_players_own_words():
     # clerk, told the clerk, ..." — the same fact twice, in the one place built to
     # keep a fact from appearing twice.
     assert entry["text"].count("the clerk") == 1, entry["text"]
+
+
+def test_a_loot_names_the_body_not_the_looter():
+    """Playtest 2026-11-27: both of her loots (the challenger, then Pipsen) were saved
+    as "you stripped Purple Stapler" — her own name. A loot effect's `ref` is the
+    looter and its `from` the body (`Engine._loot`); the ledger read `ref`."""
+    from types import SimpleNamespace
+    o = SimpleNamespace(op="loot", status="resolved", effects=[
+        {"ref": "pc", "kind": "took", "from": "c2", "items": ["a dagger"]}])
+    entry = ledger.note([o], turn=46, hist=90,
+                        names={"pc": "Purple Stapler", "c2": "Pipsen Duskwatch"})
+    assert entry["text"] == "you stripped Pipsen Duskwatch", entry["text"]

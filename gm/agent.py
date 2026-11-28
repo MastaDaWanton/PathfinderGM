@@ -1451,7 +1451,7 @@ class GMAgent:
         return TurnPlan(
             narration=(f"You try — “{asked}” — but the moment does not "
                        f"answer: whatever you were reaching for is not here to be "
-                       f"found. What do you do instead?"),
+                       f"found."),
             intents=self.engine.validate([{"op": "narrate_only",
                                            "because": "the turn could not be shaped"}]),
             suggestions=[], attempts=attempts,
@@ -2585,6 +2585,9 @@ class GMAgent:
         # from the way in" was written and cut as fire from nowhere — the guard read the
         # place's brief and the earlier beats, never this turn's tells.
         told = [str(getattr(o, "tell", "") or "") for o in outcomes or ()] + list(facts or ())
+        # Kept by its own name: `told` is the outcomes below, and was the names
+        # `give_the_name` gave by the time the fire and crowd cuts read it as the tells.
+        tells = told
         # And any name the engine's own tells this turn used: the narrator was fed it
         # (playtest 2026-11-20 #12, "6× Glow Mote" in the tell was un-named on the page).
         extra = extra | narration_mod.established_names(told, minimum=1)
@@ -2757,9 +2760,9 @@ class GMAgent:
             who = self.engine.scene.actors.get(ref)
             if given and who is not None:
                 offers.append((str(who.name), given))
-        text, told = narration_mod.give_the_name(text, offers)
-        if told:
-            repairs.append(f"asked and not answered: {', '.join(told)} gives their name")
+        text, named = narration_mod.give_the_name(text, offers)
+        if named:
+            repairs.append(f"asked and not answered: {', '.join(named)} gives their name")
         # Asked something, and the beat stopped before the answer (owner, 2026-10-01):
         # one small call for the spoken answer alone. After every cut above — in both
         # measured cases our own grooming lost the answer — and before the un-namer, so
@@ -2897,7 +2900,7 @@ class GMAgent:
                            f"landed a blow before any die was rolled")
         # Fire with nothing to light it, when the rewrite left it standing: cut. Judged
         # only with a brief in hand, the same gate the finding has.
-        lit_by = (" ".join([brief, *told] + list(earlier or [])) if brief else fire_context)
+        lit_by = (" ".join([brief, *tells] + list(earlier or [])) if brief else fire_context)
         if lit_by is not None:
             text, lit = narration_mod.cut_fire_from_nowhere(text, lit_by)
             if lit:
@@ -2907,11 +2910,14 @@ class GMAgent:
         # the owner asked for on 2026-11-18 — without it every market read deserted.
         from rules import crowds as crowds_mod
 
+        walked = self._walked_through(outcomes)
         text, crowd = narration_mod.cut_crowd_from_nowhere(
             text, self._anyone_but_the_party()
-            or crowds_mod.standing(self.engine.scene) is not None, " ".join(told))
+            or crowds_mod.standing(self.engine.scene) is not None, " ".join(tells),
+            told=tells, places=walked)
         if crowd:
-            repairs.append(f"crowd from nowhere: cut {len(crowd)} sentence(s)")
+            repairs.append(f"crowd from nowhere: took the crowd out of {len(crowd)} "
+                           f"sentence(s)")
         # Every model call above this line wrote words onto the page after the page
         # checks ran: the rewrite, the sentence repairs, the answer, the deeds, the
         # renamed and the restated. Item 19 (2026-10-03) shipped a polish with "(c1)" and
@@ -2932,9 +2938,11 @@ class GMAgent:
             if gone:
                 repairs.append(f"the player's character is dead: took off {gone!r}")
         elif hand_back:
-            text, added = narration_mod.ensure_hand_back(text)
-            if added:
-                repairs.append("no hand-back: added the question")
+            # Beats end on the scene (owner, 2026-11-28): the input box hands the turn
+            # back, and a closing question the narrator wrote is taken off.
+            text, gone = narration_mod.end_on_the_scene(text)
+            if gone:
+                repairs.append(f"beats end on the scene: took off {gone!r}")
         text, swapped = narration_mod.right_body(text, self._pc_gender(),
                                                  self._other_names())
         if swapped:
@@ -3980,6 +3988,16 @@ class GMAgent:
         return kept, [f"wrong actor: {why} — the rewrite failed; cut {len(cut)} "
                       f"sentence(s), the tells stand"], attempts
 
+    @staticmethod
+    def _walked_through(outcomes) -> list[str]:
+        """The places this beat's walk passed (the travel's `went_by` names), for the
+        crowd cut to give the route back when it cuts the sentence that walked it (owner
+        note 5 of 2026-11-27). Names, not a mechanic."""
+        return [str(n) for o in outcomes or () if getattr(o, "op", "") == "travel"
+                and getattr(o, "status", "") != "refused"
+                for e in getattr(o, "effects", None) or () if isinstance(e, dict)
+                for n in e.get("went_by") or () if n]
+
     def _who_was_asked(self, player_input: str, outcomes=None):
         """The person the player's line asks something of, when the beat owes them an
         answer: named by the interpreter's reading, else the one person in conversation.
@@ -4281,7 +4299,8 @@ class GMAgent:
 
     def _blows_unshown(self, text: str, outcomes, player_input: str
                        ) -> tuple[list[dict], list[dict]]:
-        """(the player's rolled blows this turn, the ones the page does not show).
+        """(the player's rolled blows this turn, the ones the page does not show). Each
+        owed blow carries `seen`: the page sentence the reader found it in, or "".
 
         The blows are the engine's (`_blows_from`: an attack outcome that rolled, the
         player's, not the "Battle is joined" declaration), each as its plain second-person
@@ -4297,11 +4316,50 @@ class GMAgent:
                 if b.get("pc") and not b.get("joined") and str(b.get("tell") or "").strip()]
         if not owed:
             return [], []
-        got = self._read_deeds(text, [b["tell"] for b in owed], player_input)
+        # The blow is read, not its result. Playtest 2026-11-27 (owner note 4): her fist's
+        # tell "You hit the challenger. the challenger is unconscious and dying." was read
+        # as one deed, the reader matched only "lies unconscious and dying", answered
+        # `after`, and the blow the page did show ("a heavy-handed blow sends them
+        # crashing") was written again at the front of the beat. The engine's own line
+        # opens on the blow; what follows it is the consequence (`a0039347` is the same
+        # split for strain told after the act).
+        spans = [self._blow_alone(b["tell"]) for b in owed]
+        got = self._read_deeds(text, spans, player_input)
         if got.error:
             return owed, []
-        gone = {v.span for v in got.missing}
-        return owed, [b for b in owed if " ".join(b["tell"].split()) in gone]
+        # By position: two iterative "You hit the orc." are two blows, one key by words.
+        verdicts = list(got.verdicts) if len(got.verdicts) == len(owed) else []
+        if not verdicts:
+            return owed, []
+        for b, v in zip(owed, verdicts):
+            b["seen"] = v.sentence if not v.missing else ""
+        return owed, [b for b, v in zip(owed, verdicts) if v.missing]
+
+    @staticmethod
+    def _blow_alone(tell: str) -> str:
+        """The engine's blow line without its consequence: its first sentence. Our own
+        text's shape (`Engine` writes the blow first), never a reading of the model's."""
+        parts = narration_mod._sentences(" ".join(str(tell or "").split()))
+        return parts[0] if parts else str(tell or "")
+
+    @staticmethod
+    def _blow_at(text: str, owed: list[dict], first: dict) -> int:
+        """Where a missing blow goes so the page keeps the engine's order: after the page
+        sentence showing the last blow rolled before it, else before the one showing the
+        first blow rolled after it, else the start (nothing else of the fight is shown:
+        declare, determine, describe). Owner note 4 of 2026-11-27: the fist's repair went
+        to position 0, ahead of the bite the page already showed — "dying" before the bite
+        was thrown."""
+        at = next(i for i, b in enumerate(owed) if b is first)
+        for b in reversed(owed[:at]):
+            seen = b.get("seen") or ""
+            if seen and seen in text:
+                return text.find(seen) + len(seen)
+        for b in owed[at + 1:]:
+            seen = b.get("seen") or ""
+            if seen and seen in text:
+                return text.find(seen)
+        return 0
 
     def _show_blows(self, text: str, outcomes, player_input: str, *,
                     earlier: list[str] | None, brief: str,
@@ -4312,9 +4370,10 @@ class GMAgent:
         small call for the blows alone, told what the dice decided — the engine's line is
         the deed — kept only if the deed reader then finds every blow in it and the
         structural refusals pass (no hand-back, nobody invented, and nobody hurt by a blow
-        that missed). Otherwise the backstop: the engine's own line for the blow, at the
-        start of the beat — declare, determine, describe; the player's act first — marked
-        ours (`deed_lines` → `last_added`, D4)."""
+        that missed). Otherwise the backstop: the engine's own line for the blow. Either
+        goes where the engine's order puts it among the blows the page shows
+        (`_blow_at`), or at the start when it shows none — declare, determine, describe —
+        marked ours (`deed_lines` → `last_added`, D4)."""
         owed, unshown = self._blows_unshown(text, outcomes, player_input)
         if not unshown:
             return text, [], []
@@ -4372,8 +4431,14 @@ class GMAgent:
                 {"role": "assistant", "content": reply.text},
                 {"role": "user", "content": f"That passage {why}. Write it again: only "
                                             f"{'; '.join(lines)}, nothing else."}]
-        if not why and self._tells_refuse(
-                "blows", text, narration_mod.put_the_deeds_in(text, passage, before_move=False)):
+        at = self._blow_at(text, owed, unshown[0])
+
+        def placed(passage: str) -> str:
+            if at <= 0:
+                return narration_mod.put_the_deeds_in(text, passage, before_move=False)
+            return f"{text[:at].rstrip()} {passage} {text[at:].lstrip()}".strip()
+
+        if not why and self._tells_refuse("blows", text, placed(passage)):
             # The blow written against a tell: the engine's own line instead, as when the
             # passage did not hold.
             why = "breaks one of the beat's tells"
@@ -4385,8 +4450,7 @@ class GMAgent:
                     f"not hold ({why}); wrote the engine's own line")
         else:
             note = f"a blow left off the page: wrote {'; '.join(lines)[:120]}"
-        return narration_mod.put_the_deeds_in(text, passage, before_move=False), [note], \
-            attempts
+        return placed(passage), [note], attempts
 
     @staticmethod
     def _deed_reader_on() -> bool:
@@ -4671,7 +4735,7 @@ class GMAgent:
         text, notes = self._page_pass(text, earlier)
         # The death page remade still ends on the death (`_groom`'s rule, the same reason).
         text, _ = (narration_mod.drop_hand_back(text) if self._player_dead()
-                   else narration_mod.ensure_hand_back(text))
+                   else narration_mod.end_on_the_scene(text))
         attempt = Attempt("polish", seconds, calls[-1]["model"] if calls else self.prose_model,
                           "\n".join(c["reply"] for c in calls),
                           note="the player marked it wrong — planned slots: "
@@ -4769,7 +4833,7 @@ class GMAgent:
         #   * the undeclared-blow and -arrival retries are asked under the plan's own
         #     briefing (`messages` is the plan; `shape` names the reply), not the free one.
         # The hand-back question is kept: every beat in this game ends on one
-        # (`narration.ensure_hand_back`), and the plan's last slot never writes it.
+        # (`narration.end_on_the_scene`), and the plan's last slot never writes it.
         #
         # The narrator's own draft, before any groom or rewrite touched it: what the
         # model itself wrote for this prompt, beside the page the player judged.

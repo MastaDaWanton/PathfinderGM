@@ -239,9 +239,9 @@ def test_a_full_scene_passes():
     assert not any(f.kind in ("too-short", "no-hand-back") for f in r.findings)
 
 
-def test_a_turn_that_never_hands_back_is_caught():
-    """Every example ends by asking the player something. A turn that closes on a full
-    stop tends to close the fiction with it."""
+def test_a_turn_that_ends_on_a_full_stop_is_not_a_finding():
+    """Every example used to end by asking the player something, and a turn that closed
+    on a full stop was a finding. The owner removed the question on 2026-11-28."""
     # Over the scene floor on purpose, so the finding under test is the only one. It was
     # 356 characters and cleared the old floor of 320 by a hair; raising that floor to 600
     # made this report `too-short` as well, and a test that asserts one finding is a test
@@ -262,7 +262,9 @@ def test_a_turn_that_never_hands_back_is_caught():
             "topmost furred with dust, and a cat asleep on the ledger press.")
     assert len(text) > narration.MIN_SCENE_CHARS
     r = narration.review(text, min_chars=narration.MIN_SCENE_CHARS)
-    assert [f.kind for f in r.findings] == ["no-hand-back"]
+    # Overruled 2026-11-28 (owner card 5): beats end on the scene, so a beat that ends
+    # on a full stop is right, and nothing is found.
+    assert [f.kind for f in r.findings] == []
 
 
 def test_the_complaint_tells_the_model_what_to_write_not_that_it_was_bad():
@@ -1116,7 +1118,7 @@ def test_the_vocabulary_is_read_off_the_world_rather_than_listed_here():
 
 # --- the repair that was never reachable --------------------------------------------------
 
-def test_a_turn_that_forgot_to_hand_back_gets_the_question_added():
+def test_a_turn_that_ends_on_the_scene_is_left_on_the_scene():
     """Measured across fourteen turns of one live campaign: six shipped without a closing
     question, and every one logged `unrepaired: no-hand-back`. The model was asked to
     rewrite and its rewrite lost, six times out of six.
@@ -1128,40 +1130,43 @@ def test_a_turn_that_forgot_to_hand_back_gets_the_question_added():
     none at all for the easier one.
 
     Appending is always safe, which is what makes it a backstop rather than a guess: every
-    worked example in the prompt ends on this exact sentence."""
+    worked example in the prompt ends on this exact sentence.
+
+    Overruled by the owner on 2026-11-28 (card 5): "What do you do?" is removed
+    entirely and beats end on the scene — 29 of her 29 beats had carried it. Nothing is
+    added now, and nothing is asked for."""
     said = ("You come round about an hour later, face down where you fell, on one hit "
             "point. Whoever was standing over you has gone.")
-    fixed, added = narration.ensure_hand_back(said)
-    assert added and fixed.endswith(narration.HAND_BACK)
+    fixed, gone = narration.end_on_the_scene(said)
+    assert (fixed, gone) == (said, "")
 
     r = narration.review(fixed, min_chars=len(said) - 10)
     assert not any(f.kind == "no-hand-back" for f in r.findings)
 
 
-def test_a_turn_that_already_hands_back_is_untouched():
+def test_a_turn_that_hands_back_has_the_question_taken_off():
     said = "The gate hangs open on one hinge. What do you do?"
-    assert narration.ensure_hand_back(said) == (said, False)
+    assert narration.end_on_the_scene(said) == ("The gate hangs open on one hinge.",
+                                                 "What do you do?")
 
 
 def test_a_beat_that_trails_off_gets_its_full_stop_too():
     """"making them feel almost. alive" is what the model does when it runs out of budget,
     and appending straight onto it produced "alive What do you do?"."""
-    fixed, _ = narration.ensure_hand_back("the gutter spills over the sill")
-    assert fixed == "the gutter spills over the sill. What do you do?"
+    fixed, _ = narration.end_on_the_scene("the gutter spills over the sill")
+    assert fixed == "the gutter spills over the sill."
 
 
 def test_a_closing_quote_is_not_missing_punctuation():
     """A beat ending "...but what it is remains unclear.'" already has its stop *inside*
     the speech. Counting the quote mark as unpunctuated produced ".'. What do you do?"."""
-    fixed, _ = narration.ensure_hand_back("'...but what it is remains unclear.'")
-    assert ".'. " not in fixed
-    assert fixed.endswith("unclear.' " + narration.HAND_BACK)
+    fixed, _ = narration.end_on_the_scene("'...but what it is remains unclear.'")
+    assert fixed == "'...but what it is remains unclear.'"
 
 
 def test_every_prose_door_goes_through_the_one_pipeline():
-    """`fix_hand_back` replaces a bad question; `ensure_hand_back` adds a missing one. The
-    replacement has to go first, or the added question lands after the bad one and the
-    turn ends with two — and the order has to live ONCE, because four inline copies of
+    """`fix_hand_back` takes off a bad question; `end_on_the_scene` finishes the beat on
+    the scene. The order has to live ONCE, because four inline copies of
     this chain drifted until NPC prose was reaching the transcript with no review at all.
     Every door that produces GM prose calls `_groom`; `_groom` owns the order."""
     import inspect
@@ -1169,8 +1174,8 @@ def test_every_prose_door_goes_through_the_one_pipeline():
     from gm import agent as agent_mod
 
     src = inspect.getsource(agent_mod.GMAgent._groom)
-    assert "fix_hand_back(" in src and "ensure_hand_back(" in src
-    assert src.index("fix_hand_back(") < src.index("ensure_hand_back(")
+    assert "fix_hand_back(" in src and "end_on_the_scene(" in src
+    assert src.index("fix_hand_back(") < src.index("end_on_the_scene(")
 
     for fn in (agent_mod.GMAgent.plan_turn, agent_mod.GMAgent.narrate_turn,
                agent_mod.GMAgent._groom_outcome, agent_mod.GMAgent.npc_turn):
@@ -1775,14 +1780,13 @@ def test_continue_replaces_the_turn_examples_with_its_own():
 
 def test_the_continue_examples_continue_rather_than_start_something():
     """Nobody acts, nothing new arrives, the place and the people already here go on —
-    and every one hands the turn back, because the beat the player did not take is
-    still a beat that ends with them holding it."""
+    and every one ends on the scene (owner, 2026-11-28): the input box hands it back."""
     from gm import prompts
 
     for ex in prompts.CARRY_ON_EXAMPLES:
         assert ex["player"] == prompts.CARRY_ON
         narration = ex["reply"]["narration"]
-        assert narration.rstrip().endswith("What do you do?"), narration[-60:]
+        assert not narration.rstrip().endswith("?"), narration[-60:]
         # The prose call reads `narration` and nothing else; these demonstrate that.
         assert set(ex["reply"]) == {"narration"}
 

@@ -187,7 +187,7 @@ def test_the_groom_hands_nothing_back_to_the_dead():
     agent, _ = scene_at(MARKET)
     out, _notes, _ = agent._groom("You are hanged at the market.", rewrite=False,
                                   claims=False, hand_back=True)
-    assert out.endswith("What do you do?")
+    assert out == "You are hanged at the market.", "beats end on the scene (owner, 2026-11-28)"
     _dead(agent.engine.scene.pc())
     out, notes, _ = agent._groom("You are hanged at the market. What do you do?",
                                  rewrite=False, claims=False, hand_back=True)

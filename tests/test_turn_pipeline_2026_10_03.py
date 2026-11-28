@@ -293,7 +293,7 @@ def test_the_page_pass_runs_again_after_the_repairs(monkeypatch):
     out, notes, _ = agent._groom("You stand in the market and watch the carts go by.",
                                  rewrite=False, claims=False, hand_back=True)
     assert "(c1)" not in out and "And then the" not in out, out
-    assert out.endswith("What do you do?")
+    assert out.endswith("toward the water."), out  # beats end on the scene (2026-11-28)
     assert any(n.startswith("after the repairs") for n in notes)
 
 

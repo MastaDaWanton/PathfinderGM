@@ -511,12 +511,12 @@ def asks_player_to_narrate(text: str) -> str:
 
 
 def fix_hand_back(text: str) -> tuple[str, str]:
-    """Swap a describe-it-for-me question for the one the examples all use.
+    """Take off a describe-it-for-me closing question.
 
     A backstop, not the repair: `review` raises this as a finding first and the model
     gets a chance to write the description it skipped. If that rewrite fails the turn
-    still must not ship asking the player what they can see, and replacing the question
-    is always safe — every example in the prompt ends on this exact sentence.
+    still must not ship asking the player what they can see. It used to swap in "What
+    do you do?"; since 2026-11-28 beats end on the scene, so the question just goes.
 
     By span, never `str.replace`: the same trap `cut_outcome_claims` documents, where a
     whitespace shift between the extracted sentence and the text it came from turns the
@@ -526,9 +526,9 @@ def fix_hand_back(text: str) -> tuple[str, str]:
     if span is None or not _bad_hand_back(span.group().strip()):
         return text, ""
     gone = span.group().strip()
-    fixed = (text[:span.start()] + span.group()[:len(span.group())
-                                                - len(span.group().lstrip())]
-             + "What do you do?" + text[span.end():])
+    # Taken off, never swapped for "What do you do?": beats end on the scene (owner,
+    # 2026-11-28; `end_on_the_scene`).
+    fixed = text[:span.start()] + text[span.end():]
     return " ".join(fixed.split()), gone
 
 
@@ -1995,9 +1995,9 @@ def second_person_narrator(text: str) -> tuple[str, list[str]]:
     return " ".join(out), sorted(set(swapped))
 
 
-# What every worked example in `prompts.EXAMPLES` ends on, word for word. Kept as one
-# constant because two places now write it and a hand-back that differed between them
-# would read as two different narrators.
+# The stock hand-back the worked examples used to end on. Nothing writes it since the
+# owner's 2026-11-28 ruling (beats end on the scene, `end_on_the_scene`); it is kept so
+# a passage a model wrote with it can still be recognised (`agent`, `companions`).
 HAND_BACK = "What do you do?"
 
 
@@ -2077,47 +2077,45 @@ def trim_unfinished(text: str) -> tuple[str, str]:
     return kept, gone
 
 
-def ensure_hand_back(text: str) -> tuple[str, bool]:
-    """Give the turn back to the player when it has forgotten to.
+def end_on_the_scene(text: str) -> tuple[str, str]:
+    """The beat finished on the scene: (text, the closing question taken off or "").
 
-    `fix_hand_back` handles the *wrong* question — "What do you see?", the GM asking the
-    player to do the GM's job. It cannot handle a missing one: `_closing_question` returns
-    None the moment the text does not end in "?", so it bows out of exactly the case
-    `no-hand-back` names.
+    The owner, 2026-11-28 (card 5): "What do you do?" is removed entirely, and beats end
+    on the scene. Measured on the 2026-11-27 playtests: 29 of her 29 prose beats and 52
+    of the owner's 55 ended on it, appended by this function's predecessor
+    (`ensure_hand_back`) whenever the model had not asked a question itself. The input
+    box is the hand-back, as the ">" prompt is in every Infocom and Inform game, so the
+    narrator never asks; a closing question it writes anyway is taken off, as
+    `drop_hand_back` takes one off a death page. Never one inside a quotation: somebody
+    asking aloud is their line, not the narrator's.
 
-    Measured over fourteen turns of one live campaign: six shipped without a closing
-    question, every one of them logged `unrepaired: no-hand-back`. The model was asked to
-    rewrite and its rewrite lost, six times out of six.
-
-    Appending is always safe, which is what makes this a backstop rather than a guess —
-    every example in the prompt ends on this exact sentence, and a turn that has run out
-    of things to say still has to hand over.
+    A beat that trails off mid-sentence is still cut back to its last whole sentence,
+    and only when there is none does the fragment get a full stop — "almost. alive" and
+    friends are what the model does when it runs out of budget (2026-09-30, item 6).
     """
     said = (text or "").rstrip()
-    if not said or said.endswith("?"):
-        return text, False
-    # A turn that trails off mid-sentence is cut back to its last whole sentence, and
-    # only when there is none does the fragment get a full stop. "almost. alive" and
-    # friends are what the model does when it runs out of budget, and the full stop
-    # this used to add made "…pick it up. They'. What do you do?" (2026-09-30, item 6).
-    trimmed, gone = trim_unfinished(said)
-    if gone:
+    if not said:
+        return text, ""
+    trimmed, cut = trim_unfinished(said)
+    if cut:
         said = trimmed.rstrip()
-    #
-    # Closing quote marks do not count as missing punctuation. A beat that ends on
-    # "...but what it is remains unclear.'" already has its stop *inside* the speech, and
-    # adding another produced ".'. What do you do?".
-    # A quoted question is a stop too: the live check of 2026-09-30 shipped `ask him,
-    # "How much for a drink?". What do you do?`.
+    # Closing quote marks do not count as missing punctuation: a beat ending on
+    # "...remains unclear.'" has its stop inside the speech. A quote handed back on its
+    # comma is closed on a stop inside the quote: "He waits by the door. 'Go home,'"
+    # (docs/fix-plan-2026-09-30.md, Lane A).
     bare = said.rstrip("\"“”'‘’")
     if bare.endswith(",") and len(bare) < len(said):
-        # A quote handed back on its comma is closed on a stop inside the quote: "He
-        # waits by the door. 'Go home,'" shipped as "'Go home,'. What do you do?"
-        # (docs/fix-plan-2026-09-30.md, Lane A).
         said = bare[:-1] + "." + said[len(bare):]
     elif bare[-1:] not in (".", "!", "?", "…", ""):
         said += "."
-    return f"{said} {HAND_BACK}", True
+    gone = []
+    while True:
+        kept, q = drop_hand_back(said)
+        # Never down to nothing: a beat that is only a question keeps it.
+        if not q or not kept.strip():
+            break
+        said, gone = kept, gone + [q]
+    return said, " ".join(reversed(gone))
 
 
 def drop_hand_back(text: str) -> tuple[str, str]:
@@ -2139,8 +2137,12 @@ def drop_hand_back(text: str) -> tuple[str, str]:
     mark = span.end() - 1
     if any(a <= mark < b for a, b in speech.spans(text)):
         return text, ""
-    gone = span.group().strip()
-    return " ".join((text[:span.start()] + text[span.end():]).split()), gone
+    # The question's span starts after the last stop, so it may open on the closing
+    # quote of a line before it ('He asks, "Where to?" Will you answer?'): that mark stays.
+    raw = span.group()
+    start = span.start() + len(raw) - len(raw.lstrip("\"'”’ "))
+    gone = text[start:span.end()].strip()
+    return " ".join((text[:start] + text[span.end():]).split()), gone
 
 
 # --- prose that contradicts the engine ---------------------------------------------
@@ -2764,13 +2766,52 @@ def crowd_from_nowhere(text: str, anyone_here: bool, context: str = "") -> list[
     return [s for s in _sentences(unquoted(text)) if _CROWD.search(s)]
 
 
-def cut_crowd_from_nowhere(text: str, anyone_here: bool,
-                           context: str = "") -> tuple[str, list[str]]:
-    """The backstop for `crowd_from_nowhere`: the sentences go. Returns (text, cut)."""
+# A crowd word that only qualifies a noun after its article ("past the bustling market
+# stalls"): it goes, and the sentence stays.
+_CROWD_MODIFIER = re.compile(
+    r"\b(the|a|an|its|their|his|her)\s+(?:bustling|crowded|thronged|thronging|"
+    r"jostling|milling)\s+(?=\w)", re.I)
+
+
+def cut_crowd_from_nowhere(text: str, anyone_here: bool, context: str = "",
+                           told=(), places=()) -> tuple[str, list[str]]:
+    """The backstop for `crowd_from_nowhere`. Returns (text, the sentences touched).
+
+    Only the crowd goes where it can. Owner note 5 of 2026-11-27: "I go to the shrine"
+    walked through the library and the market, the beat's one sentence of the walk was
+    "You walk through the library and past the bustling market stalls, eventually
+    reaching the shrine", and the whole sentence was cut for "bustling" — the page kept
+    only the arrival's second sentence, and the route was gone. So a crowd word that
+    qualifies a noun is taken out of its sentence; a sentence that is about the crowd
+    still goes, and when it carried a place the engine walked through (`places`, the
+    travel's `went_by` and destination) that the rest of the page no longer names, the
+    engine's own sentence naming it (`told`) stands in its place."""
     gone = crowd_from_nowhere(text, anyone_here, context)
     if not gone:
         return text, []
-    return _cut_sentences(text, gone), gone
+    cut = []
+    for sentence in gone:
+        eased = _CROWD_MODIFIER.sub(lambda m: m.group(1) + " ", sentence)
+        if eased != sentence and not _CROWD.search(eased) and sentence in text:
+            text = text.replace(sentence, eased, 1)
+        else:
+            cut.append(sentence)
+    if not cut:
+        return text, gone
+    from gm.checks.route_walked import _named as names_place
+
+    kept = _cut_sentences(text, cut)
+    lost = [p for p in places or () if p and any(names_place(c, p) for c in cut)
+            and not names_place(kept, p)]
+    back = list(dict.fromkeys(
+        t for t in _sentences(" ".join(told or ())) if lost
+        and any(names_place(t, p) for p in lost) and not _CROWD.search(t)))
+    # The tell's asides about each place ("(where the stalls are)") are the brief's.
+    line = " ".join(" ".join(re.sub(r"\s*\([^)]*\)", "", b).split()) for b in back)
+    if line and cut[0] in text:
+        text = text.replace(cut[0], line, 1)
+        kept = _cut_sentences(text, cut[1:])
+    return kept, gone
 
 
 # A blow LANDING, in the prose: the verbs a beat uses when steel meets something.
@@ -3138,30 +3179,12 @@ def review(text: str, *, pc_name: str = "", echo_index: set[tuple] | None = None
         out.findings.append(Finding(
             "too-long-for-a-fight", f"{len(text.strip())} characters, over {max_chars}",
             "This is a fight and it is running too long. Three or four sentences: what "
-            "the last beat did, what is coming at them now, one thing they could use, "
-            "and the question. Cut the scene-setting.",
+            "the last beat did, what is coming at them now, and one thing they could "
+            "use. Cut the scene-setting.",
         ))
 
-    # 6. The turn is not handed back. Every example ends by asking the player something,
-    #    and a turn that closes on a full stop tends to close the fiction with it.
-    #    Tested on the *ending*, not on the presence of a question mark anywhere. A turn
-    #    that closed "'What do you need?' you ask the guildhand, trying to keep your tone
-    #    neutral." satisfied `"?" in text` on its own dialogue punctuation and shipped: the
-    #    player's character asked a question, nobody answered it, and the scene stopped
-    #    with nothing handed back.
-    #
-    #    Stripping the speech first and looking for a question mark in what is left would
-    #    also have caught that one, and is the weaker rule: it still accepts a question
-    #    buried three sentences from the end. The hand-back is by definition the last
-    #    thing in the turn, so that is what is checked.
-    if min_chars and not text.rstrip().endswith("?"):
-        out.findings.append(Finding(
-            "no-hand-back", f"ends on {text.rstrip()[-40:]!r}, not on a question",
-            "The turn has to end by handing back to the player, and the last thing in it "
-            "must be that question. If they asked somebody something, the answer is what "
-            "this turn is for — give it to them in the person's own words, let them react, "
-            "and then ask what the player does.",
-        ))
+    # 6. (Gone 2026-11-28.) "no-hand-back" asked for a closing question; the owner
+    #    ruled beats end on the scene, and `end_on_the_scene` takes one off instead.
 
     # 6b. Handed back, but by asking the player to do the narrating. The rule above is
     #     what produces this: a question is required, and "What do you see?" is the
@@ -3173,8 +3196,7 @@ def review(text: str, *, pc_name: str = "", echo_index: set[tuple] | None = None
             f"You ended with {outsourced!r}. That is your job, not theirs — the player "
             f"cannot see anything you have not written. Describe what is actually there: "
             f"what they see, hear and smell in this room, what the people in it are "
-            f"doing, and what has just changed. Then hand the turn back by asking what "
-            f"they *do*.",
+            f"doing, and what has just changed, and stop there without a question.",
             weight=2,
         ))
 
@@ -5659,7 +5681,7 @@ def unanswered_speech(player_text: str, names=(), turn: int = 0) -> str:
     # clerk" is what capitalising the substitution gives you.
     shape = _UNANSWERED[int(turn) % len(_UNANSWERED)]
     said = shape.format(who=who)
-    return said[0].upper() + said[1:] + " What do you do?"
+    return said[0].upper() + said[1:]
 
 
 # --- the prose standing somewhere the engine is not ---------------------------------
@@ -5941,6 +5963,30 @@ def a_face_for(name: str, appearance: str) -> str:
         from rules import lives as lives_mod
 
         ours = tuple(y.lower() for y in (*faces_mod.YEARS, *lives_mod._CHILD_YEARS))
+        # Their own details said as a sentence about them, not a label. Playtest
+        # 2026-11-27 (class K): every person in Vormoor is an Orc, and 7 of her 31 beats
+        # carried "<name> is of the Orc people: <details>." — the people's name again on
+        # each, after the first had shown the people's line. The details are our own
+        # pools (`faces.details_for`: years; head; mark; hands), so their shape is ours
+        # to read: years first, the rest noun phrases. The people is named only with
+        # the world's body line, which `faces.for_the_page` sends once per people.
+        own = body if body.lower().startswith(ours) else faces_mod.own_details(said)
+        # Only our own sentence is phrased; anything after it is the world's and stays.
+        own, _, after = own.partition(". ")
+        parts = [p.strip() for p in own.rstrip(".").split("; ") if p.strip()]
+        if len(parts) >= 2 and parts[0].lower() in ours:
+            years = parts[0][:1].lower() + parts[0][1:]
+            rest = parts[1:]
+            # A detail with a comma of its own ("a shaved head, nicked …") takes semicolons.
+            semi = len(rest) > 2 and any("," in p for p in rest)
+            withs = rest[0] if len(rest) == 1 else (
+                ("; " if semi else ", ").join(rest[:-1]) + (";" if semi else "")
+                + " and " + rest[-1])
+            line = f"{name} is {years}, with {withs}." + (f" {after}" if after else "")
+            mine = f"{own}. {after}" if after else own
+            world = body[:len(body) - len(mine)].strip() if mine != body else ""
+            return (f"{line} They have the look of the {people} people: {world}" + (
+                "" if world.endswith((".", "!", "?")) else ".")) if world else line
         if body[:1].isupper() and body.lower().startswith(ours):
             body = body[:1].lower() + body[1:]
         # "of the Korvu people", never "a Korvu" (2026-10-03, item 14): the line read
@@ -6129,7 +6175,7 @@ def hold_the_door(text: str, doors) -> tuple[str, list[str]]:
     ending = ("The lock does not give, and the door stays shut." if held[0].get("how") == "pick"
               else "The door shudders in its frame and stays shut.")
     kept = text[:at].rstrip()
-    return (f"{kept} {ending} What do you do?".strip(), gave)
+    return (f"{kept} {ending}".strip(), gave)
 
 
 # --- goods handed over before the counter's screen --------------------------------------

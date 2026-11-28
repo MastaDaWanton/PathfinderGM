@@ -28,17 +28,16 @@ def test_the_measured_fragment_is_trimmed_not_given_a_full_stop():
     """"…pick it up. They'" + the hand-back became "…They'. What do you do?"."""
     text = ("Coins scatter across the boards. They don't wait for you to pick it up. "
             "They'")
-    out, added = narration.ensure_hand_back(text)
-    assert added
+    out, _ = narration.end_on_the_scene(text)
     assert out == ("Coins scatter across the boards. They don't wait for you to pick it "
-                   "up. What do you do?")
+                   "up.")
 
 
 def test_a_beat_ending_on_a_quoted_question_gets_no_extra_full_stop():
     """The live check of this fix, 2026-09-30, beat 83 of Dace's save: `ask him, "How much
     for a drink?". What do you do?` — the stop was added after a question mark."""
-    out, _ = narration.ensure_hand_back('You ask him, "How much for a drink?"')
-    assert out == 'You ask him, "How much for a drink?" What do you do?'
+    out, _ = narration.end_on_the_scene('You ask him, "How much for a drink?"')
+    assert out == 'You ask him, "How much for a drink?"'
 
 
 def test_a_cut_inside_a_line_closes_the_line():

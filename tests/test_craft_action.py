@@ -54,18 +54,18 @@ def _forage(client, hours=2):
                        content_type="application/json")
 
 
-def test_the_excursion_is_three_beats_and_a_question(client):
-    """Opening, finding-with-tally, and "What do you do?" — the shape of a GM turn."""
+def test_the_excursion_is_two_beats_and_no_question(client):
+    """Opening and finding-with-tally. The "What do you do?" it ended on went with the
+    owner's ruling: beats end on the scene (owner, 2026-11-28)."""
     from play import campaign as cm
 
     before = len(cm.current().transcript)
     r = _forage(client)
     assert r.status_code == 200, r.json()
     book = cm.current().transcript[before:]
-    assert len(book) == 3
+    assert len(book) == 2
     assert "satchel" in book[0]["text"] or "search" in book[0]["text"].lower()
     assert "Gathered:" in book[1]["text"]
-    assert book[2]["text"] == "What do you do?"
 
 
 def test_three_suggestions_always_arrive(client):
@@ -214,7 +214,7 @@ def test_a_creature_met_while_foraging_gets_its_scene_after_the_haul(client, mon
     before, hist = len(c.transcript), len(c.history)
     d = _forage(client).json()
     book = cm.current().transcript[before:]
-    assert [b["text"] for b in book][-2:] == [good, "What do you do?"], book
+    assert [b["text"] for b in book][-1:] == [good], book
     assert sum(1 for k in calls if k.get("schema")) == 1, "one scene call, no repair"
     assert d["scene"] == good
     assert "Clockwork Spy" in cm.current().history[-1]["content"]
