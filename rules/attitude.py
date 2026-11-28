@@ -146,6 +146,11 @@ HOSTILE = TRACK[0]
 # smugglers or deserters (rules/dungeons.py), wary, not attacking on sight. Named here for
 # the reason HOSTILE is.
 WARY = TRACK[1]
+# Where somebody asked tells you where a person is (owner's list 2026-11-28 #9): an
+# indifferent creature still gives "simple advice or directions" (a −5 request, CRB
+# Diplomacy), and asking never rolls (owner card 2026-11-28); below it they
+# will not say. Named here for the reason HOSTILE is.
+TELLS_WHEREABOUTS = DEFAULT
 
 
 def of(actor, default: str = DEFAULT) -> str:

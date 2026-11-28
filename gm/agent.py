@@ -438,7 +438,8 @@ class GMAgent:
         # The act→op table (gm/acts_to_ops.py): one row per action of the reading.
         self.rows = acts_to_ops.table(read_ok, self.engine.scene,
                                       places=self.engine.places(), sentence=player_input,
-                                      recent=getattr(self, "recent", ()))
+                                      recent=getattr(self, "recent", ()),
+                                      engine=self.engine)
         # A walk to a kind of place this settlement lacks, with one that serves for it:
         # the turn is held and the question asked, before any other model call (owner
         # ruling 2026-11-28, card 1; `acts_to_ops.offered`). The answer is the next
@@ -1222,8 +1223,18 @@ class GMAgent:
                 # exists to end. Detect mechanically, repair with a targeted call.
                 # Somebody looked for and not here yet is introduced, before the line
                 # addressed to them (the schema already required it; this is the net).
-                raw = judgement.inject_introduce(raw, player_input, self.engine.scene,
-                                                 self.world)
+                # Not beside an ask after (`acts_to_ops._ask_after`): the person asked
+                # after is one the engine holds, and asking around is hours of canvassing,
+                # not a line to somebody here. Live check of pt-askafter (2026-11-28,
+                # row 831's words): the reading overruled the say detector, the ask after
+                # answered "the inn", and `inject_say` still put "the location of his home
+                # or his current location" in Shadow's mouth, which the page wrote as
+                # "You mention your current location to those nearby".
+                asking_after = any(isinstance(r, dict) and r.get("op") == "ask_after"
+                                   for r in raw)
+                if not asking_after:
+                    raw = judgement.inject_introduce(raw, player_input, self.engine.scene,
+                                                     self.world)
                 # And never somebody the sentence only asks ABOUT, whoever wrote the
                 # introduce: "I ask the nearest person about the girl who sells herbs"
                 # introduced the herb seller and spoke to her (G3, 2026-09-29).
@@ -1234,7 +1245,8 @@ class GMAgent:
                 # "I mutter "fool"" provoked the potboy, live check 2026-11-07).
                 if not interpret.said_to_nobody(read_ok, self.engine.scene):
                     raw = judgement.inject_provoke(raw, player_input, self.engine.scene)
-                raw = judgement.inject_say(raw, player_input, self.engine.scene)
+                if not (asking_after and "say" in ((read_ok or {}).get("overruled") or ())):
+                    raw = judgement.inject_say(raw, player_input, self.engine.scene)
                 by_then = interpret.scene_by_then(read_ok, self.engine.scene,
                                                   self.engine.places())
                 # And the world's answer when the player looked for somebody who is not

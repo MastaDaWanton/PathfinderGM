@@ -671,6 +671,12 @@ OPS: dict[str, tuple[tuple[str, ...], tuple[str, ...], str]] = {
     # `follow` (walk where the trail leads) are written by the act→op table from the
     # reading (`acts_to_ops`); the plan's own track is replaced by the table's.
     "track": ((), ("actor", "quarry", "follow"), "player"),
+    # Asking after somebody not here: 1e's Diplomacy to gather information (1d4 hours
+    # canvassing, DC 10 for what is commonly known), answered with where the engine has
+    # them (`Engine._op_ask_after`). `who` is the player's words or a ref; written only by
+    # the act→op table from a `seek` (CODE_ONLY_OPS), never the plan (owner's list
+    # 2026-11-28 #9: six people asked for Cordran, six invented answers).
+    "ask_after": (("who",), ("actor",), "player"),
     # Hex travel on the region map (rules/hexes.py, 2026-11-19): written only by the
     # board's click (CODE_ONLY_OPS). `hex` is the hex's [q, r]; reach, hours and the look
     # round are the engine's. `hex_enter` goes into the site of the hex the party is in.
@@ -964,7 +970,7 @@ CODE_ONLY_PARAMS = frozenset({"undecided", "not_here", "looks_in", "defending", 
 # `bout` since 2026-11-18: the reader's `challenge` act at an arena (`acts_to_ops._challenge`).
 CODE_ONLY_OPS = frozenset({"job", "make", "craft", "greet", "commission", "harvest",
                            "disguise", "surrender", "bout", "brawl", "live_off_land", "hunt",
-                           "hex_move", "hex_enter", "style",
+                           "hex_move", "hex_enter", "style", "ask_after",
                            # Feat loop b5-core: the combat bar's readied action, and
                            # the reload the engine splices before a crossbow's shot.
                            "ready", "reload"})
@@ -2128,6 +2134,9 @@ def _check_params(intent: Intent, index: int) -> None:
         p["job"] = str(p.get("job") or "").strip()[:80]
         work = str(p.get("work") or "").strip().lower()
         p["work"] = work if work in ("carry", "count", "fight") else ""
+
+    elif op == "ask_after":
+        p["who"] = " ".join(str(p["who"] or "").replace("_", " ").split())[:80]
 
     elif op == "call_on":
         p["who"] = " ".join(str(p["who"] or "").replace("_", " ").split())[:80]
