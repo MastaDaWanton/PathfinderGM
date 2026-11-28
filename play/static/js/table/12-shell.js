@@ -188,6 +188,34 @@ shellPaint(SHELL_MODE, false);
   }
 })();
 
+// Reading comfort (owner, 2026-11-27: "a way to make the central panel and the font
+// bigger"): Settings, Reading's text size and width, written as the CSS variables the
+// story reads. Before this the story was 18px and 58ch whatever the screen, and hiding
+// the sheet only centred it. The measure is in ch, so it grows with the text and a line
+// keeps its count of letters; the column's cap is widened to hold it. 0.45em a ch is
+// headroom over the measured face (an 84ch beat at 26px was 878-886px, about 0.41em);
+// 0.45 x 58ch x 18px + the story's 108px of padding is 578px, under the old 880px, so
+// the defaults leave the page exactly as it was. Live from the Settings frame
+// through the `storage` event prefs.js already listens to.
+(function () {
+  const MEASURE = { normal: 58, wide: 70, widest: 84 };
+  function apply() {
+    let size = 18, width = "normal";
+    try {
+      if (window.PGMPrefs) { size = PGMPrefs.get("story.size"); width = PGMPrefs.get("story.width"); }
+    } catch (err) { /* the defaults stand */ }
+    const ch = MEASURE[width] || 58;
+    const root = document.documentElement.style;
+    root.setProperty("--story-size", size + "px");
+    root.setProperty("--measure", ch + "ch");
+    root.setProperty("--col-max", Math.max(880, Math.ceil(0.45 * ch * size) + 108) + "px");
+  }
+  apply();
+  try {
+    if (window.PGMPrefs) { PGMPrefs.on("story.size", apply); PGMPrefs.on("story.width", apply); }
+  } catch (err) { /* */ }
+})();
+
 // Settings without leaving the table (the owner, 2026-10-05: "as it is now i have to go to
 // the main page then to settings"). The panel holds the shelf's own Settings page in a frame
 // (`/?tab=settings&embed=1`), loaded fresh on each open, so there is one Settings page and

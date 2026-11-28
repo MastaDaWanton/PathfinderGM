@@ -407,7 +407,9 @@ def test_prefs_have_their_defaults_survive_broken_storage_and_tell_listeners(tmp
                                "sound.ambience": 0.4, "sound.combat": 0.7,
                                "sound.mute": False,
                                # The owner's soundtrack (music.js, 2026-10-02).
-                               "sound.music": 0.45, "music.on": True}
+                               "sound.music": 0.45, "music.on": True,
+                               # Reading comfort (owner note 7, 2026-11-27).
+                               "story.size": 18, "story.width": "normal"}
     assert got["clamped"] == [1, 0, 0.6, 0.25] and got["stored"] == "0.25"
     assert got["flags"] == [True, "full", "short"]
     assert got["heard"][-1] == ["sound.ui", 0.5], got["heard"]

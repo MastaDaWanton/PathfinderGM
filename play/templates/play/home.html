@@ -2056,13 +2056,40 @@ function soundPanel() {
     </div>`, SET_TUT.sound);
 }
 
+/* Reading (owner, 2026-11-27: "a way to make the central panel and the font bigger"): the
+ * story's text size and width at the table. Kept by prefs.js beside the sound levels, and
+ * the table (12-shell.js) follows them live, so a change made in the Settings panel over
+ * the game is on the page when the panel closes. The width is three steps rather than a
+ * slider because a line's length has a readable range (WCAG 1.4.8 asks for no more than
+ * 80 characters); "Widest" is the one past it, for a large text on a wide screen. */
+function readingPanel() {
+  const size = prefGet("story.size", 18);
+  const width = prefGet("story.width", "normal");
+  const step = (v, label) => `<label><input type="radio" name="storywidth" value="${v}"
+    data-pref="story.width" ${width === v ? "checked" : ""}>${label}</label>`;
+  return setGroup("set-reading", "Reading", `
+    <p class="note">How the story looks at the table. Kept on this machine, and saved as you
+      change them.</p>
+    <div class="rolecard">
+      <div class="rolefields sliders"><label>
+        <span class="lvl">Text size <b data-prefshow="story.size">${esc(String(size))}</b></span>
+        <input type="range" min="16" max="26" step="1" value="${esc(String(size))}"
+          data-pref="story.size" data-prefunit="px" aria-label="Story text size"></label></div>
+      <span class="preflabel" id="widthlabel">Story width</span>
+      <div class="choice" role="radiogroup" aria-labelledby="widthlabel">
+        ${step("normal", "Normal")}${step("wide", "Wide")}${step("widest", "Widest")}</div>
+      <div class="prefnote">The story grows into the room the screen has. Hide the sheet at
+        the table to give it the side panels' room too.</div>
+    </div>`);
+}
+
 // Live while dragging: the level changes under the finger, and the number beside it.
 document.addEventListener("input", e => {
   const el = e.target;
   if (!el.matches || !el.matches('input[type=range][data-pref]') || !window.PGMPrefs) return;
   const v = PGMPrefs.set(el.dataset.pref, Number(el.value));
   const show = document.querySelector(`[data-prefshow="${el.dataset.pref}"]`);
-  if (show) show.textContent = Math.round(v * 100);
+  if (show) show.textContent = el.dataset.prefunit === "px" ? v : Math.round(v * 100);
 });
 
 document.addEventListener("change", e => {
@@ -2077,7 +2104,8 @@ document.addEventListener("change", e => {
     // Mute greys the sliders out rather than hiding them: the levels are kept for when
     // the sound comes back.
     if (key === "sound.mute") {
-      document.querySelectorAll('input[type=range][data-pref]').forEach(r => { r.disabled = el.checked; });
+      // Only the sound sliders: Reading's text size is not a sound.
+      document.querySelectorAll('input[type=range][data-pref^="sound."]').forEach(r => { r.disabled = el.checked; });
       if (!el.checked) soundSample("ui.open");
     }
   } else if (el.type === "radio" && el.checked) {
@@ -2217,10 +2245,14 @@ if (window.Tutorials) {
 function paneSettings() {
   if (!SETTINGS) {
     return `<div class="setcol"><p class="note">Reading the model settings…</p>`
-      + soundPanel() + tutorialsPanel() + reportSlot() + `</div>`;
+      + (EMBEDDED ? readingPanel() + soundPanel() : soundPanel() + readingPanel())
+      + tutorialsPanel() + reportSlot() + `</div>`;
   }
   const byId = Object.fromEntries(SETTINGS.providers.map(p => [p.id, p]));
+  // Opened over the table, Reading comes first: it is what the player came from the game
+  // to change, and it was otherwise the sixth card down.
   return `<div class="setcol">
+    ${EMBEDDED ? readingPanel() : ""}
     ${setGroup("set-setup", "Before you can play", setupPanel(), SET_TUT.setup)}
 
     ${setGroup("set-phone", "Play on your phone", phonePanel(), SET_TUT.phone)}
@@ -2281,6 +2313,7 @@ function paneSettings() {
     ${narrationPanel()}
     ${gmPanel()}
     ${soundPanel()}
+    ${EMBEDDED ? "" : readingPanel()}
     ${tutorialsPanel()}
     ${reportSlot()}
     </div>`;
