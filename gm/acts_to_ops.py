@@ -1721,13 +1721,15 @@ def _challenge(row: Row, a: dict, scene, pc) -> None:
     #24: "Put me in the next bout" to the master of the games built nothing. A challenge to
     somebody here by name who is not the keeper of this place is theirs to answer in
     words, and builds nothing (a sparring match with a soldier is not built)."""
-    from rules import keepers
+    from rules import arena, keepers
 
     words = " ".join(str(a.get("target") or "").split())
     who = person(scene, words) if words else ""
     actor = (getattr(scene, "actors", {}) or {}).get(who) if who else None
+    # The pit's house (a bookmaker, a taverner: owner card 8) is asked as the arena's is.
     if actor is not None \
-            and actor is not keepers.keeper_in(scene, str(getattr(scene, "at", "") or "")):
+            and actor is not keepers.keeper_in(scene, str(getattr(scene, "at", "") or "")) \
+            and actor is not arena.pit_house(scene):
         return
     row.intents.append({"op": "bout", "actor": pc.ref, "params": {},
                         "because": "the player asks for a bout"})
@@ -4797,8 +4799,8 @@ _BOUT_ACTS = frozenset({"talk", "request", "other"})
 
 
 def bout_spoken(raw, frame: dict | None, scene, *, ask=None, places=(),
-                notes: list | None = None) -> list:
-    """The `bout` the player's words ask the arena for, when the reading built none.
+                notes: list | None = None, world=None) -> list:
+    """The `bout` the player's words ask the arena or a pit for, when the reading built none.
 
     Playtest 2026-11-17b #24 and the live check of 2026-11-18: words asking the master of
     the games for a bout came back `talk`, `other` or a bare question, never `challenge`,
@@ -4820,6 +4822,10 @@ def bout_spoken(raw, frame: dict | None, scene, *, ask=None, places=(),
              for r in raw if _op(r) == "travel"]
     there = keepers.kind_of(str(getattr(scene, "at", "") or ""), founded) == arena.KIND \
         or any(p is not None and keepers.kind_of(p.id, founded) == arena.KIND for p in going)
+    # And a pit (owner card 8): a bookmaker here, or the keeper of the tavern or inn the
+    # party stands in. Playtest 2026-11-27: "line up another fight" to the bookmaker in a
+    # market was a bare `say`, and the reply promised an opponent nothing held.
+    there = there or arena.pit_house(scene, world) is not None
     if pc is None or not there:
         return raw
     for a in frame.get("actions") or []:

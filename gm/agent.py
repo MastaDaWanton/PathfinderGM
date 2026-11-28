@@ -997,7 +997,7 @@ class GMAgent:
                 raw = acts_to_ops.bout_spoken(
                     raw, read_ok, self.engine.scene,
                     ask=interpret.confirm_bout if interpret.ENABLED else None,
-                    places=self.engine.places(), notes=own_words)
+                    places=self.engine.places(), notes=own_words, world=self.engine.world)
                 # And aboard a ship the PC holds, her cruise the words gave
                 # (`acts_to_ops.cruise_spoken`), one closed question per deed.
                 raw = acts_to_ops.cruise_spoken(

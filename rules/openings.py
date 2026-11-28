@@ -457,9 +457,16 @@ def validate(doc: dict) -> list[str]:
         if not isinstance(j, dict):
             p.append(f"{w}: a job is an object.")
             continue
-        if j.get("work") not in ("escort", "week"):
-            p.append(f"{w}: work is escort (a caravan going out) or week (the week's work, "
-                     f"whose kind the player chooses).")
+        if j.get("work") not in ("escort", "week", "bout"):
+            p.append(f"{w}: work is escort (a caravan going out), week (the week's work, "
+                     f"whose kind the player chooses) or bout (the fight the start opens, "
+                     f"its purse paid to the one left standing).")
+        if j.get("work") == "bout":
+            fought = {str(s.get("slot") or "") for s in doc.get("incident") or ()
+                      if isinstance(s, dict) and s.get("do") == "fight"}
+            if str(j.get("against") or "").lstrip("$") not in fought:
+                p.append(f"{w}.against: the bout is against a slot the incident's `fight` "
+                         f"step brings in ($challenger).")
         emp = str(j.get("employer") or "$lead").lstrip("$")
         if emp not in declared:
             p.append(f"{w}: employer is a slot the start brings in ($lead).")

@@ -15,7 +15,8 @@ def test_every_row_is_small_signed_and_sourced():
     +-2, nothing past 5 (the owner: "most actions should only have a small impact").
     Every row says where its number comes from, so a retune knows what it overrides."""
     rows = deeds.rows()
-    assert len(rows) == 18, sorted(rows)
+    # 19 since 2026-11-28: deed.renown.arena-bout (owner card 8), worth 0, renown not right.
+    assert len(rows) == 19, sorted(rows)
     for tag, row in rows.items():
         assert tag.startswith("deed."), tag
         assert -5 <= row["value"] <= 5, tag

@@ -87,12 +87,13 @@
       ],
       "hand_off": {"at": "fight", "nonlethal": true,
                    "moment": "The bookmaker drops the chalk and steps down off the crate."},
-      "errand": "You came for the purse the bout pays, which is rent and food for a month.",
+      "errand": "You came for the purse the bout pays, which the bookmaker is holding for whoever is left standing.",
       "suggestions": ["Put the challenger down, with fists only", "Keep my guard up and see what they have",
                       "Tell the bookmaker this was not the deal"],
       "tags": ["start.brawl", "start.in-town", "start.background"],
       "grants": [],
-      "opens_scheme": ""
+      "opens_scheme": "",
+      "jobs": [{"work": "bout", "employer": "$lead", "against": "$challenger"}]
     },
     {
       "id": "short-on-the-gate",
