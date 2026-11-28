@@ -5107,6 +5107,11 @@ class Engine:
         from . import jobs as jobs_mod
 
         resolution.outcomes.extend(self._articled(o) for o in jobs_mod.settle(self))
+        # A promise fallen due: whoever made it comes to find the player (rules/promises.py,
+        # playtest 2026-11-27 class I), the same once-a-batch shape.
+        from . import promises as promises_mod
+
+        resolution.outcomes.extend(self._articled(o) for o in promises_mod.settle(self))
         # A found way down's quest opened, and finished once the dungeon is cleared
         # (rules/dungeons.py `settle`), the same once-a-batch shape.
         from . import dungeons as dungeons_mod

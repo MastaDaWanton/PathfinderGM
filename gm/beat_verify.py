@@ -3781,6 +3781,81 @@ def invented_job_sentence(text: str, speaker: str, *, held: str = "", chat=None,
     return "" if said == "none" else sentences[int(said) - 1]
 
 
+# --- a promise: the sentence that undertakes something for the player --------------------
+#
+# Playtest 2026-11-27 (class I): "I can certainly find you an opponent" and "I'll see what I
+# can do to find you a worthy opponent" were answered "none" by the job read (no task, place
+# or sum in them), and nothing recorded them. What they promise is named from a closed set
+# (`rules.promises.ABOUTS`) and code decides whether the engine can keep it
+# (docs/research/2026-11-28-pt-promises.md: an 8-14B model makes such empty commitments on
+# 45.9% of replies when nothing is doable).
+_PROMISE_SYSTEM = (
+    "You read what one person in a story says to the player (\"you\"). Answer with the "
+    "number of the sentence in which the speaker PROMISES to do something for the player "
+    "LATER, or on a condition: find them something or someone, arrange it, send word, ask "
+    "around, keep an ear open, come back to them, process or register them. And say what "
+    "it is about. Something done or given right now (a room made up, a meal brought, a "
+    "price, the work they are offering now, an answer) is NOT. Saying they cannot, or "
+    "telling the player to come back, is NOT. Answer \"none\" when no sentence does.")
+_PROMISE_DEMOS = (
+    ("The speaker: the ostler\n\n1. \"Stabling is two coppers.\"\n2. \"I'll have the boy "
+     "rub your horse down now.\"", {"sentence": "none", "about": "something else"}),
+    ("The speaker: the bookmaker\n\n1. \"You've a good right hand.\"\n2. \"Leave it with me; "
+     "I'll find you someone to stand against before long.\"",
+     {"sentence": "2", "about": "a fight"}),
+    ("The speaker: the warden of the hall\n\n1. \"Joining us takes the proper "
+     "documents.\"\n2. \"Bring them and I'll enter your name on the roll.\"",
+     {"sentence": "2", "about": "papers or membership"}),
+    ("The speaker: the fishwife\n\n1. \"No, I've not seen her.\"\n2. \"I'll ask about the "
+     "quay and send word if I hear.\"",
+     {"sentence": "2", "about": "word of someone or something"}),
+)
+
+
+def promised_sentence(text: str, speaker: str, *, chat=None, model: str = "", host: str = "",
+                      provider: str = "ollama", api_key: str = ""
+                      ) -> tuple[str, str] | None:
+    """(the sentence of a reply in which `speaker` promises the player something later,
+    what it is about — one of `rules.promises.ABOUTS`); ("", "") for none; None when the
+    call fails (unanswered: the caller leaves the reply standing)."""
+    from rules import promises
+
+    from . import narration as narration_mod
+
+    sentences = [" ".join(s.split()) for s in narration_mod._sentences(str(text or ""))
+                 if re.search(r"[A-Za-z]{2,}", s)]
+    if not sentences:
+        return "", ""
+    if chat is None:
+        from . import client
+
+        chat = client.chat
+    options = ["none"] + [str(i) for i in range(1, len(sentences) + 1)]
+    msgs = [{"role": "system", "content": _PROMISE_SYSTEM}]
+    for user, answer in _PROMISE_DEMOS:
+        msgs += [{"role": "user", "content": user},
+                 {"role": "assistant", "content": json.dumps(answer)}]
+    msgs.append({"role": "user", "content": f"The speaker: {' '.join(str(speaker).split())}"
+                                            "\n\n" + "\n".join(f"{i}. {s}" for i, s in
+                                                               enumerate(sentences, 1))})
+    if bare_template(model):
+        msgs = _raw_prompt(msgs)
+    try:
+        reply = chat(msgs, model, host, as_json=True, think=False, temperature=0.0,
+                     num_predict=30, provider=provider, api_key=api_key,
+                     schema={"type": "object", "properties": {
+                         "sentence": {"type": "string", "enum": options},
+                         "about": {"type": "string", "enum": list(promises.ABOUTS)}},
+                         "required": ["sentence", "about"]})
+        got = reply.json() or {}
+        said, about = str(got.get("sentence") or ""), str(got.get("about") or "")
+    except Exception:  # noqa: BLE001 — unanswered: the reply stands, logged by the caller
+        return None
+    if said not in options or about not in promises.ABOUTS:
+        return None
+    return ("", "") if said == "none" else (sentences[int(said) - 1], about)
+
+
 # --- whose pronoun: the swap's two closed questions ------------------------------------------
 #
 # `misgendered-pc` found a pronoun of the wrong family near the player's name; whether it
