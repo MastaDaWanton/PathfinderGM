@@ -1,5 +1,5 @@
 /* The player's own preferences for how the app feels: sound levels, Steady mode and
- * Flourishes. `window.PGMPrefs` (docs/herbalism-contracts.md §5.3).
+ * Flourishes, and the story's text size and width. `window.PGMPrefs` (docs/herbalism-contracts.md §5.3).
  *
  *   PGMPrefs.get(key)          -> the stored value, or the default
  *   PGMPrefs.set(key, value)   -> the value actually kept (clamped, coerced)
@@ -59,6 +59,12 @@
     // and an on/off the table's Music button flips without touching the level.
     "sound.music": 0.45,
     "music.on": true,
+    // Reading comfort (owner, 2026-11-27: "a way to make the central panel and the font
+    // bigger"): the story's text size in px and its width, a step of a few. The table's
+    // 12-shell.js writes them as CSS variables; the defaults are the table's old fixed
+    // 18px and 58ch, so a player who never opens Settings sees the page unchanged.
+    "story.size": 18,
+    "story.width": "normal",
   };
 
   function fallback(key) {
@@ -74,6 +80,13 @@
     }
     if (key === "flourishes") {
       return v === "short" ? "short" : v === "full" ? "full" : fallback(key);
+    }
+    if (key === "story.size") {
+      var px = Math.round(Number(v));
+      return isFinite(px) ? Math.max(16, Math.min(26, px)) : fallback(key);
+    }
+    if (key === "story.width") {
+      return v === "wide" || v === "widest" ? v : "normal";
     }
     if (key.indexOf("sound.") === 0) {
       var n = Number(v);
