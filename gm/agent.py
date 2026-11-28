@@ -455,6 +455,32 @@ class GMAgent:
                                                "because": "the walk is asked about first"}]),
                 suggestions=[f"Yes, I go to {held['place']}.", "No."],
                 repairs=[f"asked first: {held['question']}"], asked=held["question"])
+        # Who a deed is done to, picked out by the engine: somebody here, somebody who
+        # steps out of the crowd and is real from then on, or "which one?" asked in the
+        # story (playtest 2026-11-27: "the person nearest to me" was Pipsen by default;
+        # `acts_to_ops.picked_out`). Off with the reader.
+        picked = acts_to_ops.picked_out(
+            self.rows, read_ok, self.engine.scene, world=self.engine.world,
+            shown=list(getattr(self, "narrated", ()) or ()), turn=getattr(self, "turn", 0),
+            ask=interpret.confirm_picked if interpret.ENABLED else None)
+        if picked and read_ok is not None:
+            read_ok["picked"] = picked
+        which = acts_to_ops.which_one(self.rows, read_ok)
+        if which:
+            if read_ok is not None:
+                read_ok["table"] = [r.record() for r in self.rows]
+            names = [narration_mod.definite(str(self.engine.scene.actors[r].name))
+                     for r in which["refs"]]
+            return TurnPlan(
+                narration=which["question"],
+                intents=self.engine.validate([{"op": "narrate_only",
+                                               "because": "who is meant is asked first"}]),
+                # The player's own line again with the one they mean in it, when the words
+                # asked about are in it as typed; else "I mean …".
+                suggestions=[player_input.replace(which["words"], n, 1)
+                             if which["words"] and which["words"] in player_input
+                             else f"I mean {n}." for n in names],
+                repairs=[f"asked first: {which['question']}"], asked=which["question"])
         # The things a deed handles that nothing records ("light the lamp"), settled
         # before the plan: ledgered, or the row carries the printed answer
         # (gm/scenery.py `handled`, `acts_to_ops.things_not_here`). Off with the reader.
@@ -574,6 +600,15 @@ class GMAgent:
         if missing:
             brief += ("\n\nNOT HERE (fact — the turn says so, and nothing is made to fill "
                       "it): " + "; ".join(missing) + ".")
+        stepped = [r.stepped for r in self.rows if r.stepped in self.engine.scene.actors]
+        if stepped:
+            # Made real this turn by the player's words (`acts_to_ops.picked_out`): the
+            # prose shows them as the one the player singled out, never as a stranger
+            # who walked up, and gives them no name the engine did not.
+            brief += ("\n\nSINGLED OUT (fact — the engine made them real; they were "
+                      "standing where the player looked, among the people here): "
+                      + "; ".join(f"{self.engine.scene.actors[r].name} ({r})"
+                                  for r in stepped) + ".")
         aimed = [(i["target"], self.engine.scene.actors[i["target"]].name)
                  for r in self.rows if r.act in acts_to_ops.VIOLENT_ACTS
                  for i in r.intents if i["target"] in self.engine.scene.actors]

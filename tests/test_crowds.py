@@ -44,9 +44,9 @@ def test_a_town_market_at_noon_holds_a_crowd_on_its_own_squares():
     assert not set(map(tuple, crowd.squares)) & s.grid.blocked
 
 
-def test_no_crowd_at_night_in_a_village_or_upstairs():
+def test_no_crowd_at_night_or_upstairs_and_a_village_market_has_one():
     assert crowds.standing(_here(clock=NIGHT)[0]) is None
-    assert not crowds.busy(f"{TOWN}~urban:the-market", "village", NOON)
+    assert crowds.busy(f"{TOWN}~urban:the-market", "village", NOON)  # villages too, 2026-11-28
     assert not crowds.busy(f"{TOWN}~urban:the-inn^1", "city", 19 * 60)
     assert crowds.busy(f"{TOWN}~urban:the-tavern", "town", 19 * 60)
     assert crowds.busy(f"{TOWN}~urban:the-great-square", "city", NOON)

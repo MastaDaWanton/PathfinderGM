@@ -19005,7 +19005,7 @@ class Engine:
         want = sc.grid is not None and crowds.busy(
             at, places_mod.scale_of(loc), sc.clock_minutes, sc.founded)
         if want and crowd is None:
-            cells = crowds.squares(sc.grid, at)
+            cells = crowds.squares(sc.grid, at, places_mod.scale_of(loc))
             if cells:
                 sc.place(Manifestation(what=crowds.WHAT, terrain="difficult",
                                        squares=cells, source=at))

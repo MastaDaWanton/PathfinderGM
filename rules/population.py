@@ -142,7 +142,7 @@ def described_here(scene, phrase: str) -> dict | None:
 
 
 def embody(scene, phrase: str, template: str, *, zone: str = "near", world=None,
-           rec: dict | None = None, seen_here: bool = True):
+           rec: dict | None = None, seen_here: bool = True, at=None):
     """One person becomes an actor in the room: the one door the prose's people
     (`judgement.promote_cast`), the finder's repair and the planner's `introduce` all go
     through. `rec` is their population record, when they have one: the actor wears the
@@ -164,7 +164,9 @@ def embody(scene, phrase: str, template: str, *, zone: str = "near", world=None,
     # Through the door. The fallback that wrote `scene.actors` directly would now
     # write into a derived view and vanish; `add` stamps the place and the zone —
     # the zone the prose put them in, so the map lays them out where the words did.
-    scene.add(actor, zone=zone)
+    # `at`: the square they already stood on — one stepped out of the crowd
+    # (`acts_to_ops.picked_out`) keeps the crowd square they were picked from.
+    scene.add(actor, zone=zone, at=at)
     # What the words already say: "the girl in the market" is she/her (item 5.3, the
     # 2026-09-28 playtest's c2 walked on as they/them). The record's own phrase first —
     # it is the words the person was first known by.
@@ -202,7 +204,7 @@ def embody(scene, phrase: str, template: str, *, zone: str = "near", world=None,
         if not actor.appearance and person_words.is_a_person(template):
             actor.appearance = names_mod.face_of(world, scene.location_id, actor,
                                                  own=own)
-    if getattr(scene, "grid", None) is not None:
+    if getattr(scene, "grid", None) is not None and at is None:
         # Somebody the prose shows was already here: at their post, unless the words
         # put them in the player's face or across the room (`place_by_zone`).
         scene.place_by_zone([actor.ref], posts=True)

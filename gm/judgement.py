@@ -10567,7 +10567,8 @@ def embody_sought(scene, player_text: str, world=None) -> str:
     return actor.ref
 
 
-def embody(scene, phrase: str, *, zone: str = "near", world=None, rec: dict | None = None):
+def embody(scene, phrase: str, *, zone: str = "near", world=None, rec: dict | None = None,
+           at=None):
     """One described person becomes an actor in the room, with the stat block their words
     call for (`template_for`). The body itself is made by `population.embody`, the one
     door the prose's people, the finder's repair and the planner's `introduce` all go
@@ -10575,7 +10576,7 @@ def embody(scene, phrase: str, *, zone: str = "near", world=None, rec: dict | No
     from rules import population
 
     return population.embody(scene, phrase, template_for(phrase, _pc_level(scene)),
-                             zone=zone, world=world, rec=rec)
+                             zone=zone, world=world, rec=rec, at=at)
 
 
 def promote_cast(scene, added, beat: str = "", world=None) -> list[str]:

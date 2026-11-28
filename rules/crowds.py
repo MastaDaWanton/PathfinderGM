@@ -22,8 +22,14 @@ Anybody the narration picks out of it is still a real person (`seen_people`, the
 
 When, by house rule (the CRB says only that streets "are often full of people going about
 their daily lives"): the trading places in the day trade hours `keepers.DAY_TRADE` keeps;
-the docks from first light; the taverns in the evening; a village has no crowd to be lost
-in (`places.what_it_is`: "a few hundred people, and everyone knows everyone").
+the docks from first light; the taverns in the evening.
+
+Villages too, since playtest 2026-11-27 (her Vormoor game, PLAN.md class G): Vormoor and
+Branford are both villages, so no crowd ever stood in either, while the opening and the
+narrator spoke of "the crowd" in 7 of her 31 beats and nobody in it could be addressed. The
+owner's card of 2026-11-28: every busy place has a crowd, villages included. A village's is
+thinner (`SHARE_BY_SCALE`, a house figure): "a few hundred people" (`places.what_it_is`)
+fill a market less than a town's thousands.
 """
 from __future__ import annotations
 
@@ -37,14 +43,15 @@ SCALE_RANK = {"village": 0, "town": 1, "city": 2}
 # Slots are residency's three hours from midnight: 2 first light ... 6 evening, 7 curfew.
 BUSY: tuple[tuple[tuple[str, ...], str, frozenset], ...] = (
     (("market", "merchants row", "bazaar", "square", "plaza", "crossing", "fair"),
-     "town", frozenset({3, 4, 5})),
-    (("docks", "quay", "wharf", "harbour", "harbor"), "town", frozenset({2, 3, 4, 5})),
-    (("tavern", "inn", "alehouse", "taproom"), "town", frozenset({6, 7})),
+     "village", frozenset({3, 4, 5})),
+    (("docks", "quay", "wharf", "harbour", "harbor"), "village", frozenset({2, 3, 4, 5})),
+    (("tavern", "inn", "alehouse", "taproom"), "village", frozenset({6, 7})),
     (("arena", "theatre"), "city", frozenset({5, 6})),
 )
 # How much of the open ground the crowd fills: patchy, so a way through is slow but never
 # shut. A house figure.
 SHARE = 0.6
+SHARE_BY_SCALE = {"village": 0.3}
 
 
 def busy(place_id: str, scale: str, clock: int, founded=()) -> bool:
@@ -61,9 +68,10 @@ def busy(place_id: str, scale: str, clock: int, founded=()) -> bool:
                for words, smallest, slots in BUSY)
 
 
-def squares(grid, place_id: str) -> list[tuple[int, int]]:
+def squares(grid, place_id: str, scale: str = "") -> list[tuple[int, int]]:
     """The squares the crowd stands in: open ground only, the same squares every time for
     the same place (seeded off the id, as `floorplan` seeds its stalls)."""
+    share = SHARE_BY_SCALE.get(scale, SHARE)
     out = []
     for y in range(grid.height):
         for x in range(grid.width):
@@ -71,7 +79,7 @@ def squares(grid, place_id: str) -> list[tuple[int, int]]:
             if p in grid.blocked or p in grid.difficult or not grid.passable(p) \
                     or grid.ground(p):
                 continue
-            if hashlib.sha1(f"{place_id}:{x},{y}".encode()).digest()[0] < 256 * SHARE:
+            if hashlib.sha1(f"{place_id}:{x},{y}".encode()).digest()[0] < 256 * share:
                 out.append(p)
     return out
 
@@ -81,6 +89,30 @@ def standing(scene, place_id: str = ""):
     at = place_id or scene.at or ""
     return next((m for m in scene.manifests if m.what == WHAT and m.source == at
                  and m.terrain == "difficult"), None)
+
+
+def nearest_square(scene, crowd=None) -> tuple[tuple[int, int], int] | None:
+    """The crowd square nearest the player and its distance in feet, or None (no crowd
+    standing, no map, the player off it). Somebody picked out of the crowd steps out of
+    the square nearest you: the Diku answer to "the nearest" is a lookup over things that
+    are there, and the crowd's squares are."""
+    from .grid import distance_between as gap
+
+    crowd = crowd if crowd is not None else standing(scene)
+    pc = scene.pc() if hasattr(scene, "pc") else None
+    me = (getattr(scene, "positions", {}) or {}).get(getattr(pc, "ref", ""))
+    if crowd is None or not me:
+        return None
+    taken = {tuple(p[:2]) for p in (scene.positions or {}).values()}
+    free = [tuple(q) for q in crowd.squares if tuple(q) not in taken]
+    if not free:
+        return None
+    # The grid's own measure, the one `Scene.distance_between` gives a standing person, so
+    # "strictly nearer" compares like with like (diagonals count 5-10-5).
+    size = str(getattr(pc, "size", "") or "medium")
+    feet = {q: gap(tuple(me), size, q, "medium") for q in free}
+    best = min(free, key=lambda q: (feet[q], q))
+    return best, feet[best]
 
 
 # The brief's line while one stands (gm/brief/here.py). No numbers: the third law.
