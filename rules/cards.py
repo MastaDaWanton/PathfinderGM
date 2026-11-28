@@ -750,6 +750,34 @@ def tasks(scene) -> list[Card]:
     return [c for c in load(scene) if c.kind in TASKS]
 
 
+def sought(scene) -> list[tuple["Card", str]]:
+    """(quest, actor ref) for every person an unfinished objective of the player's own live
+    quests names: "Find Cordran Ironvale" names Cordran. The objective is the engine's own
+    text (a scheme's filled template), matched against the names the campaign holds; a
+    name followed by "'s" names a thing of theirs ("Find Ruska's ledger"), not them.
+
+    Owner's list 2026-11-28 #9: "I ask around for the location of his home" had no target
+    the engine could find, though the quest he was working said whom he meant."""
+    people = getattr(scene, "people", {}) or {}
+    out: list[tuple[Card, str]] = []
+    for c in quests(scene):
+        if not c.live or standing(c) != OWN:
+            continue
+        for o in c.objectives:
+            if o.get("done"):
+                continue
+            text = " ".join(str(o.get("text") or "").split()).lower()
+            for ref, a in people.items():
+                name = " ".join(str(getattr(a, "name", "") or "").split()).lower()
+                if getattr(a, "is_pc", False) or len(name) < 3 or name not in text:
+                    continue
+                after = text[text.index(name) + len(name):]
+                if after.startswith(("'s", "’s")) or (c, ref) in out:
+                    continue
+                out.append((c, ref))
+    return out
+
+
 def open_quest(scene, *, title: str, objectives, giver: str = "", reward: str = "",
                facts=(), people=(), place: str = "", origin: str = "gm",
                turn: int = 0, known: str = "taken") -> Card:

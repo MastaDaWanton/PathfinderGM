@@ -81,6 +81,7 @@ market maintains the order…") and the check, run on the page, cut the whole an
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from dataclasses import dataclass, field
@@ -1342,9 +1343,49 @@ def known_to(engine, ref: str) -> list[str]:
     block = (bestiary.lookup(tpl) if tpl else None) or {}
     if notes and notes != " ".join(str(block.get("notes") or "").split()):
         out.append(f"About {name}, what they know of themselves and this place: {notes}")
-    return (out + _ship_known(engine, ref, name) + _places_known(engine, name)
+    return (out + _ship_known(engine, ref, name) + _whereabouts_known(engine, a, name)
+            + _places_known(engine, name)
             + _goods_known(engine, a, name) + _sword_known(engine, a, name)
             + _carried_known(a, name))
+
+
+def _whereabouts_known(engine, a, name: str) -> list[str]:
+    """Where the people the player's own quests are after are now, as this person may say
+    it: the engine's whereabouts line (`Engine._whereabouts`) when what is asked is
+    commonly known and they are not ill-disposed (`attitude.TELLS_WHEREABOUTS`), else that
+    they do not know or will not say. Read back against the reply (`_knowledge_kept`), so
+    a place the engine does not hold is refused with the fact named.
+
+    Owner's list 2026-11-28 #9: asked for Cordran Ironvale, who was at the inn, the clerk
+    said "He is often found near the market", Mokra "at the market or heading toward the
+    docks", and nobody of six said the inn."""
+    from rules import attitude as attitude_mod
+    from rules import cards as cards_mod
+
+    scene = engine.scene
+    out: list[str] = []
+    for ref in dict.fromkeys(r for _c, r in cards_mod.sought(scene)):
+        body = scene.people.get(ref)
+        if (body is None or ref == a.ref or ref in scene.actors
+                or not hasattr(engine, "_whereabouts")):
+            continue
+        try:
+            _place, line, dc = engine._whereabouts(engine._callee_of_body(body))
+        except Exception:  # noqa: BLE001 — no line is no fact, never a failed beat
+            logging.getLogger(__name__).exception("whereabouts of %s raised", ref)
+            continue
+        who = body.name
+        if (attitude_mod.step_of(attitude_mod.of(a))
+                < attitude_mod.step_of(attitude_mod.TELLS_WHEREABOUTS)):
+            out.append(f"{name} will not tell the player where {who} is; asked, they say "
+                       f"nothing of where {who} might be, and name no place for them.")
+        elif dc > engine.ASK_AFTER_DC:
+            out.append(f"{name} does not know where {who} is; asked, they say so, and name "
+                       f"no place for them.")
+        else:
+            out.append(f"{name} knows where {who} is now: {line} Asked, they say that "
+                       f"place, and no other place for {who}.")
+    return out
 
 
 def _carried_known(a, name: str) -> list[str]:

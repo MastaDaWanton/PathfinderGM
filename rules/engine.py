@@ -9346,6 +9346,153 @@ class Engine:
             return house["id"]
         return str(house.get("work") or "") or house["id"]
 
+    # --- asking after somebody -----------------------------------------------------------
+    #
+    # Owner's list 2026-11-28 #9: his quest was "Find Cordran Ironvale", Cordran stood at
+    # the inn the whole time, and six people asked for him gave six invented places — the
+    # market, the docks, the guildhall — because no op asked after a PERSON. PF1e's
+    # Diplomacy, gather information: at least 1d4 hours canvassing, DC 10 for what is
+    # commonly known, 20 or more for what is obscure or secret, and it may be retried
+    # (CRB, Skills; aonprd.com Diplomacy). Daggerfall's "Where is → People" is the CRPG
+    # shape of it: the answer is the place the game actually holds the person (a tavern, a
+    # store, a house), and somebody who does not know says so. The answer here is the
+    # engine's own whereabouts line (`residency.line`, `population.seen_line`), never a
+    # model's (docs/research/2026-11-28-pt-askafter.md).
+    ASK_AFTER_DC = 10
+    ASK_AFTER_HIDDEN_DC = 20
+    _HIS = frozenset({"her", "him", "them", "his", "their", "she", "he", "they", "hers"})
+
+    def sought(self, who: str):
+        """Whom an ask after `who` means, as `_callee` answers ({"key", "kind", "rec",
+        "body", "entity", "name"}), or a string saying why nobody. No words, or a pronoun,
+        is the one person the player's own quests are after (`cards.sought`) — the quest
+        says whom "his" means when nobody here does — and else `_callee`'s own pronoun
+        rule. A name is anybody the campaign holds, in this town or out of it."""
+        from . import cards as cards_mod
+        from . import population
+
+        said = " ".join(str(who or "").split())
+        if not said or said.lower() in self._HIS:
+            refs = list(dict.fromkeys(ref for _c, ref in cards_mod.sought(self.scene)
+                                      if ref not in self.scene.actors))
+            if len(refs) == 1:
+                return self._callee_of_body(self.scene.people[refs[0]])
+            if not said:
+                return "Ask after whom? Name the person."
+        got = self._callee(said)
+        if not isinstance(got, str):
+            return got
+        wanted = population._tokens(said)
+        for a in self.scene.people.values():
+            if a.is_pc or not wanted:
+                continue
+            if population._fits(wanted, set(population._tokens(a.name))):
+                return self._callee_of_body(a)
+        return got
+
+    def _whereabouts(self, callee) -> tuple[str, str, int]:
+        """(place id, the line asking around turns up, its DC): where the engine has them
+        now. A body is where it stands; a population record where its day puts it; a
+        character the world wrote with no body yet is somewhere nobody can name."""
+        from . import population
+        from . import residency
+
+        scene = self.scene
+        body = callee["body"]
+        name = callee["name"]
+        if body is not None and body.at:
+            w = residency.where_of_place(str(body.at), 0)
+            line = residency.line(name, w, here_loc=scene.location_id,
+                                  clock=scene.clock_minutes, world=self.world)
+            if not line:
+                line = residency.sentence(
+                    f"{name} is at {self._place_name(w.place)} at this hour.")
+            # Hiding, or out of this town: not what this town's taverns and markets know
+            # (1e canvasses "local" gathering places), so the secret DC.
+            hidden = body.has_state("state.hidden") or w.location not in (
+                "", scene.location_id)
+            return (w.place, line, self.ASK_AFTER_HIDDEN_DC if hidden else self.ASK_AFTER_DC)
+        if callee["rec"] is not None:
+            rec = callee["rec"]
+            return (population._where(rec, scene, self.world),
+                    population.seen_line(rec, scene, self.world), self.ASK_AFTER_DC)
+        return "", residency.sentence(f"{name} lives here, but nobody can say where they "
+                                      f"are just now."), self.ASK_AFTER_DC
+
+    def _op_ask_after(self, intent: Intent, partial: dict) -> Outcome:
+        """Ask around town for somebody: Diplomacy to gather information, 1d4 hours, and
+        the answer is where the engine has them. Taken 10 when 10 beats the DC (nobody is
+        threatening the asker); otherwise the player's own roll. Learned, it is held as
+        `knows.whereabouts.<key>` with the place, so asking again while they are still
+        there costs no hours, and it lands on every quest of theirs that is after the
+        person (`cards.touch`): the quest carries its lead."""
+        from . import cards as cards_mod
+        from .activeeffect import ActiveEffect
+        from .dice import stack
+
+        pc = self.scene.pc()
+        if pc is None:
+            return self._refuse(intent, "There is nobody to do the asking.")
+        if self.scene.in_encounter:
+            return self._refuse(intent, "There is no asking around in the middle of a fight.")
+        callee = self.sought(str(intent.params.get("who") or ""))
+        if isinstance(callee, str):
+            return self._refuse(intent, callee)
+        body, name, key = callee["body"], callee["name"], callee["key"]
+        if body is not None and body.ref in self.scene.actors:
+            return self._refuse(intent, f"{name} is here, with you.")
+        tag = f"knows.whereabouts.{key}"
+        place, line, dc = self._whereabouts(callee)
+        held = next((e for e in pc.effects if e.key == f"knows-whereabouts:{key}"), None)
+        if held is not None and place and (held.payload or {}).get("place") == place:
+            return Outcome(intent_id=intent.id, op="ask_after", because=intent.because,
+                           effects=[{"kind": "asked_after", "who": key, "name": name,
+                                     "place": place, "found": True, "known": True}],
+                           tell=f"You already know: {line}")
+        mods = stack(pc.skill_modifiers("diplomacy"))
+        bonus = sum(m.value for m in mods)
+        if 10 + bonus >= dc:
+            roll = self.dice.given(10, mods, label=f"{pc.name} Diplomacy (gather "
+                                                   f"information, taking 10)")
+        else:
+            if "player_face" not in partial:
+                raise _NeedsPlayerRoll({
+                    "label": f"Diplomacy — asking around after {name}",
+                    "die": "1d20", "actor": pc.name, "min": 1, "max": 20,
+                    "modifier": bonus, "breakdown": [m.as_dict() for m in mods],
+                    "dc": dc, "because": intent.because, "intent_id": intent.id,
+                }, {})
+            roll = self.dice.given(int(partial.pop("player_face")), mods,
+                                   label=f"{pc.name} Diplomacy (gather information)")
+        hours = self.dice.roll("1d4", label="asking around", visibility="hidden").total
+        self.scene.advance(hours * 60)
+        # Where they are when the asking is done, not when it began.
+        place, line, dc = self._whereabouts(callee)
+        spent = f"{hours} hour{'s' if hours != 1 else ''} of asking around"
+        found = roll.total >= dc
+        if found:
+            # Refreshed in place (the one applicator's `refresh`): one record per person.
+            pc.apply_effect(ActiveEffect(
+                name=f"knows where {name} was", kind="knowledge",
+                key=f"knows-whereabouts:{key}", source=f"whereabouts:{key}",
+                origin="asked around", duration="until-dismissed", tags=(tag,),
+                payload={"place": place, "at": self.scene.clock_minutes}))
+            tell = f"{spent}: {line}"
+            for card, ref in cards_mod.sought(self.scene):
+                if body is not None and ref == body.ref:
+                    cards_mod.touch(self.scene, card.id, f"Asked around: {line}", tick=False)
+        else:
+            tell = (f"{spent}, and nobody you ask will say where {name} is. Asking again "
+                    f"may turn up more.")
+        return Outcome(intent_id=intent.id, op="ask_after", rolls=[roll],
+                       dc={"value": dc, "explain": "gather information"},
+                       verdict="success" if found else "failure",
+                       margin=roll.total - dc, because=intent.because,
+                       effects=[{"kind": "asked_after", "who": key, "name": name,
+                                 "place": place if found else "", "found": found,
+                                 "hours": hours}],
+                       tell=tell)
+
     def _op_call_on(self, intent: Intent, partial: dict) -> Outcome:
         from . import population
         from . import residency
