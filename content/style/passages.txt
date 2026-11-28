@@ -35,16 +35,27 @@ PROSE:
 The square falls away behind you and the rope-walk opens ahead, a covered alley so long its far end is only a pale square of daylight. Daylight comes down in thin bars through the gaps in the roof and lies across the packed-earth floor between the posts. Somewhere along the hooks the hemp creaks as it settles. The smell of tar hangs under the roof, thick enough to taste.
 
 === arrival | long
-WORDS: salt-house, salt-boiler, brine, pans
+WORDS: salt-house, salt-boiler, brine, pans, hooked knife
 FACTS:
 The engine decided this: you go down the lane to the salt-house. You are at the salt-house now. The salt-boiler is here.
 - this spot in its own words: Where the brine is boiled down, and the tax on it taken.
 - underfoot: a low brick shed of shallow pans and stacked sacks
 - the light: evening, the light going, dusk coming on
 - a smell: wet ash
-- someone here: the salt-boiler, broad hands cracked white at the knuckles
+- someone here: the salt-boiler, broad hands cracked white at the knuckles; wears an artisan's outfit: a buttoned work shirt and drawstring trousers under a heavy apron; carries a hooked knife at the belt; build: thick-set and solid; looks: funny-looking, all angles and awkwardness
 PROSE:
-At the bottom of the lane the salt-house squats low against the dusk, its shallow pans set in rows inside the brick walls and its sacks stacked to the rafters. The last of the evening light barely reaches past the door. Wet ash is the first thing you smell, then the brine under it. The salt-boiler is there among the pans, broad hands cracked white at the knuckles.
+At the bottom of the lane the salt-house squats low against the dusk, its shallow pans set in rows inside the brick walls and its sacks stacked to the rafters. The last of the evening light barely reaches past the door. Wet ash is the first thing you smell, then the brine under it. The salt-boiler stands among the pans, thick-set and solid in a heavy apron over a buttoned work shirt, a hooked knife at the belt. It is an awkward, all-angles face, oddly put together, above broad hands cracked white at the knuckles.
+
+=== arrival | long
+WORDS: tollgate, gate-warden, glaive
+FACTS:
+The engine decided this: you walk up the road to the tollgate. You are at the tollgate now. The gate-warden is here.
+- this spot in its own words: A barred gate across the road, and a hut beside it.
+- underfoot: packed road between two fence-posts
+- the daylight: morning, daylight
+- someone here: the gate-warden, a healed break in the jaw that set a little crooked; wears an explorer's outfit: sturdy boots, breeches, gloves and a heavy cloak; half-plate (heavy armour, steel from shoulder to shin); carries a glaive held upright, taller than they are; build: large, head and shoulders over a grown human, heavily muscled; looks: good-looking
+PROSE:
+The road narrows to the packed earth between two fence-posts, and the tollgate's bar lies across it in the morning daylight, a hut squatting beside it. The gate-warden fills the space beside the bar: head and shoulders over anyone you have passed on the road, heavily muscled, steel from shoulder to shin under a heavy cloak. A glaive stands upright in one gloved hand, taller even than they are. Under all of it the face is a handsome one, the jaw only a little crooked where an old break set badly.
 
 === arrival | short
 WORDS: cooperage, staves, barrel-hoops
@@ -65,15 +76,15 @@ PROSE:
 Back at the landing, the tarred planks are wet with spray under your boots. The first light is still grey and low over the water.
 
 === conversation | long
-WORDS: toll-woman, tally-stick, causeway
+WORDS: toll-woman, tally-stick, causeway, short spear
 FACTS:
 The engine decided this: you say to the toll-woman: "What does it cost to cross with a handcart?" You are in conversation with the toll-woman. Show the player saying it, once, and stop there: the toll-woman's answer is written next, so none of it here.
 - this spot in its own words: The narrow end of the causeway, where every crossing pays.
 - the hour: midday
 - a sound: wind across the open water
-- someone here: the toll-woman, a tally-stick tucked behind one ear, sleeves rolled to the elbow
+- someone here: the toll-woman, a tally-stick tucked behind one ear; wears a traveler's outfit: a hooded cloak over a jacket and breeches; carries a short spear held upright; build: easy and sure on their feet; looks: striking, the kind of looks people turn for
 PROSE:
-The wind comes hard across the open water at the narrow end of the causeway, tugging at your sleeves. The toll-woman stands where every crossing has to pass her, a tally-stick tucked behind one ear and her own sleeves rolled to the elbow. You step up to her in the midday light. "What does it cost to cross with a handcart?"
+The wind comes hard across the open water at the narrow end of the causeway, tugging at your sleeves. The toll-woman stands where every crossing has to pass her, a short spear held upright beside her and the wind working at her hooded cloak. She is the kind of striking that makes people pay the toll without arguing, easy on her feet, a tally-stick tucked behind one ear. You step up to her in the midday light. "What does it cost to cross with a handcart?"
 
 === conversation | long
 WORDS: chandler, candle-moulds, tallow
@@ -82,9 +93,9 @@ The engine decided this: you say to the chandler: "Who else in town buys tallow 
 - underfoot: a narrow shop, its shelves crowded with candle-moulds
 - the light: late evening, one lamp lit on the counter
 - a smell: warm tallow
-- someone here: the chandler, grey stubble and a burn scar across the back of one hand
+- someone here: the chandler, grey stubble and a burn scar across the back of one hand; wears an artisan's outfit: plain work clothes, sleeves rolled, an apron tied at the waist; build: slightly built
 PROSE:
-One lamp burns on the counter, and its light reaches only so far along the shelves of candle-moulds before the shop goes dim. Warm tallow thickens the air. Across the counter the chandler waits, grey stubble catching the lamplight, a burn scar pale across the back of one hand. You lean on the wood. "Who else in town buys tallow by the barrel?"
+One lamp burns on the counter, and its light reaches only so far along the shelves of candle-moulds before the shop goes dim. Warm tallow thickens the air. Across the counter the chandler waits, a slight figure with sleeves rolled and an apron tied at the waist, grey stubble catching the lamplight and a burn scar pale across the back of one hand. You lean on the wood. "Who else in town buys tallow by the barrel?"
 
 === conversation | short
 WORDS: potter, kiln

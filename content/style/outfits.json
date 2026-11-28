@@ -1,0 +1,27 @@
+{
+  "_about": [
+    "What a person wears, by the work the population rolled for them (rules/lives.py occupations), for gm/person_look.py.",
+    "The outfits are the Core Rulebook's (CRB p.161, Clothing), described in our own words. Armour, shields and weapons are NOT here: they come from the person's sheet and stat block, live, every beat.",
+    "'by_work' (an occupation id) wins over 'by_class' (its class). Each 'seen' is a pool; one line is fixed per person. Keep lines short and true of the outfit in any world: no colours, no named cloth, no jewellery a person has not got."
+  ],
+  "by_class": {
+    "craft":   {"outfit": "an artisan's outfit", "seen": ["a buttoned work shirt and drawstring trousers under a heavy apron", "plain work clothes, sleeves rolled, an apron tied at the waist"]},
+    "trade":   {"outfit": "an artisan's outfit", "seen": ["a buttoned shirt and plain trousers, an apron over them", "plain, decent work clothes, a pouch at the belt"]},
+    "service": {"outfit": "a peasant's outfit", "seen": ["a loose shirt and baggy breeches, cloth wrapped round the feet", "plain loose clothes, washed thin"]},
+    "labour":  {"outfit": "a peasant's outfit", "seen": ["a loose shirt and baggy breeches, both the worse for work", "loose work clothes, cloth wrappings for shoes"]},
+    "farm":    {"outfit": "a peasant's outfit", "seen": ["a loose shirt and breeches, mud to the knee", "loose, much-mended field clothes"]},
+    "young":   {"outfit": "a peasant's outfit", "seen": ["loose clothes cut down from somebody bigger"]},
+    "sea":     {"outfit": "an explorer's outfit", "seen": ["sturdy boots, breeches, a belted shirt and a cloak against the wet", "boots, breeches and a shirt that have all been soaked many times"]},
+    "road":    {"outfit": "a traveler's outfit", "seen": ["boots, wool breeches, a sturdy belt and a hooded cloak", "a jacket over a shirt, good boots, a cloak with its hood down"]},
+    "faith":   {"outfit": "a cleric's vestments", "seen": ["the vestments of their faith", "plain robes of their calling"]},
+    "learned": {"outfit": "a scholar's outfit", "seen": ["a long robe belted at the waist, a soft cap and soft shoes", "a scholar's robe and cloak"]},
+    "law":     {"outfit": "an explorer's outfit", "seen": ["sturdy boots, breeches, gloves and a heavy cloak", "boots, belt and a cloak, all well used"]},
+    "rogue":   {"outfit": "a traveler's outfit", "seen": ["a hooded cloak over a jacket and breeches", "worn breeches and a jacket, a cloak kept close"]},
+    "gentry":  {"outfit": "a noble's outfit", "seen": ["fine clothes, well cut, the kind that cost more than a year's wages", "expensive clothes worn as if they were nothing"]}
+  },
+  "by_work": {
+    "minstrel": {"outfit": "an entertainer's outfit", "seen": ["flashy clothes made to be seen from the back of a room"]},
+    "beggar":   {"outfit": "a peasant's outfit", "seen": ["rags, layered against the cold"]},
+    "noble":    {"outfit": "a courtier's outfit", "seen": ["tailored clothes in the fashion, made to be noticed"]}
+  }
+}

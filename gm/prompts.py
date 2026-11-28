@@ -1300,6 +1300,16 @@ def scene_brief(world, scene, location, recent_events=None, *, here=None,
             if body and not unseen:
                 looks += (f" What it is (fact — its size and kind; never write it bigger "
                           f"or smaller): {body}.")
+            # What a person wears and carries, their build and their looks, read live off
+            # the sheet (`gm/person_look`, the owner's ask of 2026-11-28): a guard's plate
+            # and guisarme are on her stat block and were never on the page.
+            from . import person_look as _person_look
+
+            seen_as = "" if unseen else _person_look.seen(actor, scene)
+            if seen_as:
+                looks += (f" Seen (fact — what they wear and carry, their build and looks; "
+                          f"every description keeps to it, and they carry nothing else): "
+                          f"{seen_as}.")
             # Who this person is TO the player. Both are facts the engine holds and the
             # brief never carried, and without them the narrator writes every non-player
             # as a stranger met just now — which is what the player found after four

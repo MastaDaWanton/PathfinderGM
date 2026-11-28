@@ -233,3 +233,63 @@ def test_a_passage_is_never_shown_twice_running():
     said: dict = {}
     picks = [passages.pick("arrival", "long", said)["prose"] for _ in range(4)]
     assert all(a != b for a, b in zip(picks, picks[1:])), picks
+
+
+# --- what a person wears and carries (owner, 2026-11-28) -------------------------------
+
+def _guard():
+    agent, _ = scene_at(MARKET, [("the watch officer", "guard-officer")])
+    scene = agent.engine.scene
+    return scene, next(a for a in scene.actors.values() if a.name == "the watch officer")
+
+
+def test_a_guard_wears_her_printed_plate_and_carries_her_guisarme():
+    """Her stat block prints "full plate, masterwork guisarme, javelin, nets (2), sap";
+    none of it had ever reached the page."""
+    from gm import person_look
+
+    scene, guard = _guard()
+    seen = person_look.seen(guard, scene)
+    assert "full plate" in seen and "guisarme" in seen, seen
+
+
+def test_gear_is_read_live_so_a_disarmed_guard_carries_nothing():
+    from gm import person_look
+
+    scene, guard = _guard()
+    guard.weapons = []
+    guard.kit_pending = {}
+    seen = person_look.seen(guard, scene)
+    assert "guisarme" not in seen and "full plate" not in seen, seen
+
+
+def test_charisma_says_only_its_ends():
+    """PF1e Charisma includes appearance (CRB p.17); its middle says nothing."""
+    from gm import person_look
+
+    scene, guard = _guard()
+    for cha, has in ((4, True), (10, False), (17, True)):
+        guard.abilities["cha"] = cha
+        assert ("looks:" in person_look.seen(guard, scene)) is has, cha
+
+
+def test_a_creature_gets_no_person_line():
+    from gm import person_look
+
+    agent, _ = scene_at(MARKET, [("the wolf", "wolf")])
+    wolf = next(a for a in agent.engine.scene.actors.values() if a.name == "the wolf")
+    assert person_look.seen(wolf, agent.engine.scene) == ""
+
+
+def test_the_first_sight_sentence_carries_the_gear_written_by_code():
+    """In the brief alone the narrator used the gear on 0 of 12 probe pages; the sentence
+    beside the face is written from the sheet, so it is on the page and cannot be
+    invented: weapons in the same place said together, nothing the sheet lacks."""
+    from gm import person_look
+
+    scene, guard = _guard()
+    text = person_look.sentence(guard, scene)
+    assert text.startswith(("They wear", "She wears", "He wears")) and "full plate" in text, text
+    assert "guisarme" in text and text.count("at the belt") <= 1, text
+    guard.weapons, guard.kit_pending = [], {}
+    assert "guisarme" not in person_look.sentence(guard, scene)

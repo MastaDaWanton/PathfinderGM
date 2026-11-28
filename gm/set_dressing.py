@@ -128,10 +128,13 @@ def _face_here(engine) -> str:
                     and all(scene.sees_nothing(scene.pc(), a) for a in seen)):
         return ""
     a = seen[_index(scene, "set_dressing.face", len(seen))]
+    from . import person_look
+
     face = faces.for_a_model(faces.for_the_page(str(a.appearance).strip(),
                                                 faces.people_seen_before(
                                                     a, scene.people.values())))
-    return f"{a.name}, {face}" if face else ""
+    seen = person_look.seen(a, scene)
+    return (f"{a.name}, {face}" + (f"; {seen}" if seen else "")) if face else ""
 
 
 def _index(scene, key: str, n: int) -> int:
