@@ -95,7 +95,9 @@ def test_the_towns_talk_is_somebodys_words_at_a_free_moment():
     pulled = cards.thread_to_pull(s, recent=[], turn=1)
     assert pulled["carrier"] == {"ref": "c25", "name": "the gardener"}
     slot = planned.matter_slot(pulled)
-    assert slot["say"].startswith("the gardener, who is here, mentions in passing")
+    # 2026-11-28: as the carrier's own concern, not "mentions in passing" (playtest
+    # 2026-11-27, "felt like NPC talk").
+    assert slot["say"].startswith("the gardener, who is here and knows the player, brings up")
     assert "somewhere else, not here" in slot["say"] and slot["carrier_ref"] == "c25"
     assert "seen or heard here" not in slot["say"]
 

@@ -122,6 +122,10 @@ def _no_test_waits_on_the_written_opening(monkeypatch):
     # tests/test_clause_coverage.py turns it back on.
     monkeypatch.setattr(interpret_mod, "REREAD", False)
     interpret_mod._READINGS.clear()
+    # And the closed "what's going on here?" question (gm/news.py), for the same reason.
+    from gm import news as news_mod
+
+    monkeypatch.setattr(news_mod, "ENABLED", False)
     # And the mention labeller (gm/mentions.py), for the same reason: one label call per
     # groomed beat. The code-settled names still attribute with it off.
     # tests/test_who_the_prose_means.py scripts its replies.

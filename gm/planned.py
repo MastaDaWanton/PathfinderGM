@@ -1439,44 +1439,79 @@ def _goods_known(engine, a, name: str) -> list[str]:
 # is here at it — by demonstration (three synthetic examples, turned over), and code
 # reads what came back: the mood stated (`told_not_shown`) or a showing repeated
 # (`copied_from` against `Card.shown`) is asked once more with it named, then dropped.
+#
+# 2026-11-28, the playtest of 2026-11-27 and owner card 4: both of her water-rights beats
+# came back as a notice about fines ("A crudely painted sign on a nearby crate warns…", "A
+# notice pinned to a nearby pillar lists the strict quotas and fines…") — the slot offered
+# "a notice" and showed objects by demonstration. The owner: "make something interesting
+# happen that draws the player's attention … a verbal spat ends with one person walking
+# away; the one who stays looks exasperated, worn out, and leans on a nearby crate". So the
+# slot now asks for an INCIDENT: people of the place at it, what they do, how it ends or
+# where it is left, and one telling detail of how somebody takes it, in two or three
+# sentences; never anything written. The first demonstration is the owner's own shape, in
+# no world's words. How far the trouble has got (`cards.stage_of`) sets how hot it runs.
+# Anybody it shows is made real by the seen-people step, as any shown person is.
 _SHOWN_DEMOS = (
-    "TROUBLE: Ongoing friction over who may draw from the weir. WHERE: a lane by the mill, "
-    "in the morning; nobody else here.\n"
-    "PROSE: A new padlock and chain hold the weir's sluice wheel fast, and somebody has cut "
-    "a row of tally marks into the post beside it, one for every bucket drawn.",
-    "TROUBLE: A guild quarrel over who works the dye vats first. WHERE: inside a cookshop, "
-    "in the evening; the cook is here.\n"
-    "PROSE: Through the back wall comes a shout about whose turn it is at the vats, then "
-    "the bang of a door, and the cook goes on stirring as if she hears it every night.",
-    "TROUBLE: Friction between two villages over a wayside shrine. WHERE: the square, at "
-    "midday; nobody else here.\n"
-    "PROSE: Two colours of ribbon are tied to the posts of the shrine, and every blue one "
-    "has been cut through and left lying in the dust beneath.",
+    "TROUBLE: A quarrel over who may cut reeds on the common bank. HOW FAR: it is still "
+    "words. WHERE: a lane by the water, at midday; a basket-weaver is here.\n"
+    "PROSE: By the landing two reed-cutters are at it, the younger jabbing a finger at the "
+    "bundles until he throws up his hands and stalks off up the lane. The older one watches "
+    "him go, lets out a long breath and leans on a stack of crates, rubbing his eyes like a "
+    "man who has had this argument every day for a month.",
+    "TROUBLE: A guild quarrel over who works the dye vats first. HOW FAR: it is out in the "
+    "open now. WHERE: inside a cookshop, in the evening; the cook is here.\n"
+    "PROSE: Through the open back door two dyers with blue-stained arms are shouting over a "
+    "vat, until one kicks the paddle into the dye and walks out. The cook does not look up "
+    "from her pot; she only shakes her head and mutters that it will be the same tomorrow.",
+    "TROUBLE: Ongoing friction over who may draw from the weir. HOW FAR: somebody has done "
+    "something about it. WHERE: a lane by the mill, in the morning; nobody else here.\n"
+    "PROSE: A miller's boy is fixing a new padlock to the sluice wheel while an old woman "
+    "with two empty buckets stands over him, telling him exactly what she thinks of his "
+    "master. He snaps the lock shut without a word, and after a moment she turns and trudges "
+    "back the way she came, the buckets swinging.",
 )
 # Each demonstration's own words (`demo_leak`), never an ordinary one.
-_DEMO_WORDS_SHOWN = ("weir", "sluice", "tally marks", "dye", "vats", "ribbon")
+_DEMO_WORDS_SHOWN = ("reed", "basket-weaver", "dye", "vats", "paddle", "weir", "sluice",
+                     "miller's boy")
+# An incident is two or three sentences, not the one a fact gets.
+INCIDENT_WANT = 300
 
 
-def shown_slot(title: str, fact: str, shown=()) -> dict:
+def shown_slot(title: str, fact: str, shown=(), stage: str = "") -> dict:
     """The matter slot for a trouble of this place with nobody of its own (`cards.ambient`):
-    one thing of it seen or heard here, now, never the trouble as a mood. `shown` is what
-    earlier beats showed of it (`Card.shown`); the demonstration turns over with it."""
+    an incident of it happening here, now, never the trouble as a mood or a notice.
+    `shown` is what earlier beats showed of it (`Card.shown`); the demonstration turns over
+    with it. `stage` is how far it has got, in words (`cards.stage_of`)."""
     shown = [_one_line(x, 200) for x in shown if str(x).strip()]
     about = title + (f" ({fact.rstrip('.')})" if fact else "")
     demo = _SHOWN_DEMOS[len(shown) % len(_SHOWN_DEMOS)]
-    say = (f"A trouble of this place, not a task of the player's: {about}. In one sentence, "
-           "show ONE thing of it that the player sees or hears right where they are now: an "
-           "object, a mark or trace left behind, a notice, a sound, or somebody from PEOPLE "
-           "HERE NOW at it. Say what it is, where it is and what it looks or sounds like, "
-           "and let the trouble be what it is about. Nobody who is not in PEOPLE HERE NOW "
-           "is seen; they may be heard, or have left a trace. Nothing that settles it, and "
-           "nothing the player does or wants."
+    say = (f"A trouble of this place, not a task of the player's: {about}."
+           + (f" How far it has got: {stage}." if stage else "")
+           + " In two or three sentences, show something of it HAPPENING right where the "
+             "player is now, that draws the eye: people of this place at it — somebody "
+             "from PEOPLE HERE NOW, or one or two locals known by their look and their "
+             "work, never by a name — what they do and say to each other, and how it ends "
+             "or where it is left, with one telling detail of how one of them takes it. "
+             "Vivid and concrete. Not a notice, a sign or anything written; not a mood. "
+             "Nobody speaks to the player or asks anything of them. Nothing "
+             "that settles it, and nothing the player does or wants."
            + (" Already shown here on earlier visits, so show a different thing: "
               + " | ".join(shown[-3:]) if shown else "")
            + "\n\nHOW A TROUBLE IS SHOWN (an example from another place; nothing in it is "
              "here):\n" + demo)
-    return {"key": "matter", "want": MATTER_WANT, "not_own": title, "shows": True,
+    return {"key": "matter", "want": INCIDENT_WANT, "not_own": title, "shows": True,
             "shown": shown, "demo_words": _DEMO_WORDS_SHOWN, "say": say}
+
+
+# A trouble put on something written instead of shown happening: the closed list of our own
+# output's words for it, read in code as `_MOOD_AFTER` is (both of her strain beats).
+_WRITTEN = re.compile(r"\b(?:notices?|signs?|signboards?|placards?|posters?|"
+                      r"proclamations?|edicts?)\b(?! of\b)", re.I)
+
+
+def shown_on_a_notice(text: str) -> list[str]:
+    """The sentences of a trouble's showing that put it on something written."""
+    return [x for x in narration_mod._sentences(text or "") if _WRITTEN.search(x)]
 
 
 # The trouble stated as a mood instead of shown: an abstract noun with the stock words
@@ -1547,6 +1582,24 @@ def matter_slot(pull) -> dict | None:
                 "say": lead + what + ". Let it touch the scene in one sentence, as a fact, "
                                      "without resolving it."}
     carrier = _one_line((pull.get("carrier") or {}).get("name"), 60)
+    if pull.get("approach") == "told" and carrier:
+        # The player asked somebody here what is going on (`cards._news_pull`): the pull
+        # that always answers. Their answer is the matter, from where they stand (Sasko:
+        # people talk about what is important to them), folded into their reply below.
+        return {"key": "matter", "want": MATTER_WANT, "not_own": title, "approach": "told",
+                "carrier_ref": str((pull.get("carrier") or {}).get("ref") or ""),
+                # Live 2026-11-28 on her save: handed the stage words as "how far it has
+                # got", the clerk said them back word for word ("It's out in the open now;
+                # people are taking sides where everyone can see"). So the stage is only
+                # what to judge by, and the answer is one thing that happened.
+                "say": f"{carrier}, whom the player asked what is going on here, tells them "
+                       f"in a sentence or two of their own words, as it touches {carrier} "
+                       f"themselves: {fact or title}."
+                       + (f" (How far it has got, to judge their worry by, never to repeat: "
+                          f"{_one_line(pull.get('stage'), 200)}.)" if pull.get("stage") else "")
+                       + " They name one thing that happened lately because of it — who did "
+                         "what — not the trouble in general. It is not the player's goal: "
+                         "never write that they seek it or keep it in mind. Do not resolve it."}
     if stands == "situation" and carrier:
         # Talk in town (`cards._rumour_pull`): somebody's words, about somewhere else.
         # Playtest 2026-11-16 #67 and #90: told "seen or heard here", the slot hung the
@@ -1554,13 +1607,19 @@ def matter_slot(pull) -> dict | None:
         return {"key": "matter", "want": MATTER_WANT, "not_own": title,
                 "approach": "go_between",
                 "carrier_ref": str((pull.get("carrier") or {}).get("ref") or ""),
-                "say": f"{carrier}, who is here, mentions in passing, in one sentence of "
-                       f"their own words, the talk in town ({title}): {fact or title}. It "
+                # 2026-11-28: talk comes at a natural moment only (`cards._gate`), and as
+                # the carrier's own concern, not "mentions in passing" — the playtest of
+                # 2026-11-27 had Pipsen drop the tower line mid-loot, "like NPC talk".
+                "say": f"{carrier}, who is here and knows the player, brings up, in one "
+                       f"or two sentences of their own words and as something that "
+                       f"worries or interests {carrier} themselves, the talk in town "
+                       f"({title}): {fact or title}. It "
                        "is talk about that place, which is somewhere else, not here. It is "
                        "not the player's goal: never write that they seek it, pursue it or "
                        "keep it in mind. Do not resolve it."}
     if stands == "situation" and pull.get("ambient"):
-        return shown_slot(title, fact, pull.get("shown") or ())
+        return shown_slot(title, fact, pull.get("shown") or (),
+                          _one_line(pull.get("stage"), 200))
     if stands == "situation":
         return {"key": "matter", "want": MATTER_WANT, "not_own": title,
                 "say": f"A matter of the world here, not a task of the player's: {what}. Let "
@@ -1987,6 +2046,12 @@ def build_plan(engine, player_input: str, outcomes, *, pull=None,
                 asks = (" They also ask the player for what they want, in their own words: "
                         + matter["say"].split(" asks it of the player in one or two "
                                               "sentences of their own: ", 1)[-1])
+            elif matter is not None and matter.get("approach") == "told" \
+                    and matter.get("carrier_ref") == speaker["ref"]:
+                # Asked what is going on, the answer is theirs: one voice (`_news_pull`).
+                slots.remove(matter)
+                asks = (" Asked what is going on here, they answer with this, as it touches "
+                        "them: " + matter["say"].split(" themselves: ", 1)[-1])
             # The work this speaker holds, as the engine keeps it: what they may say of any
             # work, and all of it. Their reply is read back against it, as one who holds
             # none is read back against nothing (`_no_job_made_up`).
@@ -2853,7 +2918,8 @@ def _matter_is_its_own(out: Planned, plan, slots, i, written, who, s: dict, text
 def _shown_faults(s: dict, text: str) -> tuple[list[str], list[str]]:
     """(the mood sentences, the runs repeated from an earlier showing) of one slot."""
     again = copied_from(text, " ".join(s.get("shown") or ())) if s.get("shows") else []
-    return told_not_shown(text), again
+    written = shown_on_a_notice(text) if s.get("shows") else []
+    return told_not_shown(text) + [x for x in written if x not in told_not_shown(text)], again
 
 
 def _shown_not_told(out: Planned, plan, slots, i, written, who, s: dict, text: str,
@@ -2868,8 +2934,9 @@ def _shown_not_told(out: Planned, plan, slots, i, written, who, s: dict, text: s
         return text, data
     if mood:
         redo = (f"You wrote: {text!r}. The sentence {mood[0]!r} says a trouble is in the "
-                "air instead of showing anything. Write it again with that sentence "
-                "replaced by one thing the player sees or hears right here, or left out.")
+                "air, or puts it on a notice or sign, instead of showing anything happen. "
+                "Write it again with that sentence replaced by something the player sees "
+                "or hears people doing right here, or left out.")
     else:
         redo = (f"You wrote: {text!r}. That was already shown here (" + "; ".join(
             f'"{x}"' for x in again[:3]) + "). Show a different thing, in new words.")

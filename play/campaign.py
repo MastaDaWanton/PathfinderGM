@@ -326,6 +326,8 @@ class Campaign:
                 "guarded_finds": [dict(g) for g in self.scene.guarded_finds],
                 "cards": [dict(c) for c in self.scene.cards],
                 "said": dict(self.scene.said),
+                "pace": dict(self.scene.pace),
+                "goals": [dict(g) for g in self.scene.goals],
                 "routed_xp": [dict(r) for r in self.scene.routed_xp],
                 "agreements": list(self.scene.agreements),
                 "population": self.scene.population,
@@ -545,6 +547,8 @@ class Campaign:
             # Absent in saves written before the pools were walked: an empty record
             # means the first line of each pool is next, which is where a new campaign
             # starts too.
+            pace=dict(s.get("pace") or {}),
+            goals=[dict(g) for g in (s.get("goals") or []) if isinstance(g, dict)],
             said={k: v for k, v in (s.get("said") or {}).items()
                   if k not in ("routed_xp", "agreements")},
             # Their own fields since 2026-09-25; a save written before carries them in
